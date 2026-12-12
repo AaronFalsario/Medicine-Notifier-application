@@ -9,6 +9,7 @@ export type ReminderRow = {
   name: string;
   dose: string;
   reminder_time: string;
+  repeat_daily: boolean;
   last_taken_on: string | null;
   instructions: string | null;
   stock_remaining: number | null;
@@ -40,6 +41,7 @@ type Database = {
           name: string;
           dose: string;
           reminder_time: string;
+          repeat_daily?: boolean;
           last_taken_on?: string | null;
           instructions?: string | null;
           stock_remaining?: number | null;
@@ -54,6 +56,7 @@ type Database = {
           name?: string;
           dose?: string;
           reminder_time?: string;
+          repeat_daily?: boolean;
           last_taken_on?: string | null;
           instructions?: string | null;
           stock_remaining?: number | null;

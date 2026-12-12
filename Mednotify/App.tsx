@@ -113,6 +113,7 @@ export default function App() {
       setReminders(mapped);
       void AsyncStorage.setItem(`mednotify:reminders:${userId}`, JSON.stringify(data))
         .catch((cacheError: unknown) => showNotice(`Schedule synced, but its offline copy could not be saved: ${errorMessage(cacheError)}`));
+      return mapped;
     } finally {
       setIsLoadingReminders(false);
     }
@@ -261,6 +262,7 @@ export default function App() {
       stockUnit: string;
       unitsPerDose: number;
       lowStockThreshold: number;
+      repeatDaily: boolean;
     },
   ) => {
     if (!supabase || !user) throw new Error('Sign in before saving a medicine.');
@@ -269,6 +271,7 @@ export default function App() {
       name,
       dose,
       reminder_time: `${time}:00`,
+      repeat_daily: details.repeatDaily,
       instructions: details.instructions,
       stock_remaining: details.stockRemaining,
       stock_unit: details.stockUnit,
@@ -276,10 +279,23 @@ export default function App() {
       low_stock_threshold: details.lowStockThreshold,
     });
     if (error) throw error;
-    await loadReminders(user.id);
-    if (details.stockRemaining !== null && details.stockRemaining <= details.lowStockThreshold) {
+    const savedReminders = await loadReminders(user.id);
+    let reminderNotificationsEnabled = notificationsEnabled;
+    let notificationSetupError = '';
+    const hasDailyReminders = savedReminders.some((reminder) => reminder.repeatDaily);
+    const hasLowStockWarning = details.stockRemaining !== null
+      && details.stockRemaining <= details.lowStockThreshold;
+    if (!reminderNotificationsEnabled && (hasDailyReminders || hasLowStockWarning)) {
+      try {
+        reminderNotificationsEnabled = await enableNotifications(savedReminders);
+      } catch (notificationError: unknown) {
+        notificationSetupError = `Notification setup failed: ${errorMessage(notificationError)}`;
+      }
+    }
+
+    if (hasLowStockWarning && details.stockRemaining !== null) {
       let stockMessage = `${name} is low: ${details.stockRemaining} ${details.stockUnit} left.`;
-      if (notificationsEnabled) {
+      if (reminderNotificationsEnabled) {
         try {
           await Notifications.scheduleNotificationAsync({
             content: {
@@ -293,10 +309,17 @@ export default function App() {
         } catch (notificationError) {
           stockMessage += ` Notification could not be sent: ${errorMessage(notificationError)}`;
         }
+      } else {
+        stockMessage += ` ${notificationSetupError || 'Enable notifications in your phone settings to receive phone alerts.'}`;
       }
       showNotice(stockMessage);
     } else {
-      showNotice('New medicine added to your schedule.');
+      const notificationMessage = details.repeatDaily
+        ? reminderNotificationsEnabled
+          ? 'A daily phone reminder is scheduled.'
+          : notificationSetupError || 'Enable notifications in Settings to receive daily reminders.'
+        : 'Daily repetition is off for this medicine.';
+      showNotice(`New medicine added. ${notificationMessage}`);
     }
   };
 
@@ -393,7 +416,7 @@ export default function App() {
     ]);
   };
 
-  const enableNotifications = async () => {
+  const enableNotifications = async (scheduledReminders: Reminder[] = reminders): Promise<boolean> => {
     if (Platform.OS === 'android') {
       await Notifications.setNotificationChannelAsync(ANDROID_CHANNEL, {
         name: 'Medicine reminders',
@@ -407,13 +430,14 @@ export default function App() {
     const result = current.granted ? current : await Notifications.requestPermissionsAsync();
     if (!result.granted) {
       showNotice('Notification permission was not granted. You can enable it in your phone settings.');
-      return;
+      return false;
     }
 
-    await syncDailyNotifications(reminders);
+    await syncDailyNotifications(scheduledReminders);
     await AsyncStorage.setItem('mednotify:notifications-enabled', 'true');
     setNotificationsEnabled(true);
     showNotice('Daily medicine notifications are enabled on this device.');
+    return true;
   };
 
   const snoozeReminder = async (reminder: Reminder) => {
@@ -507,7 +531,7 @@ export default function App() {
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="Help"
-            onPress={() => Alert.alert('Medicine reminders', 'Add a medicine and enable notifications to receive a daily local reminder at its scheduled time. Always follow your healthcare provider’s instructions.')}
+            onPress={() => Alert.alert('Medicine reminders', 'For each medicine, choose whether its phone alarm repeats every day at the selected time. Allow notifications when prompted so daily alarms can arrive while the app is closed. If you skip permission, you can enable notifications in Settings. Always follow your healthcare provider’s instructions.')}
             style={styles.helpButton}
           >
             <Text style={styles.helpText}>?</Text>
@@ -662,7 +686,7 @@ function Overview({
         <View style={styles.emptyCard}>
           <Text style={styles.emptyIcon}>＋</Text>
           <Text style={styles.sectionTitle}>Your schedule is ready to begin</Text>
-          <Text style={styles.bodyText}>Add a medicine and choose when you want a daily reminder.</Text>
+          <Text style={styles.bodyText}>Add a medicine and choose whether its phone alarm repeats every day.</Text>
           <Pressable onPress={onAdd} style={styles.primaryButton}>
             <Text style={styles.primaryButtonText}>Add your first medicine</Text>
           </Pressable>
@@ -693,7 +717,9 @@ function Overview({
                   {reminder.stockRemaining} {reminder.stockUnit} left
                 </Text>
               )}
-              <Text style={styles.medicineTime}>{formatReminderTime(reminder.time)}</Text>
+              <Text style={styles.medicineTime}>
+                {formatReminderTime(reminder.time)} · {reminder.repeatDaily ? 'Repeats daily' : 'Daily repeat off'}
+              </Text>
               {reminder.stockRemaining !== null && (
                 restockingId === reminder.id ? (
                   <View style={styles.refillInline}>
@@ -854,7 +880,7 @@ function Settings({
       <Text style={styles.pageTitle}>Settings</Text>
       <Text style={styles.subtitle}>Control how mednotify keeps you on track.</Text>
       <View style={styles.settingsCard}>
-        <Text style={styles.sectionTitle}>Daily notifications</Text>
+        <Text style={styles.sectionTitle}>Phone notifications</Text>
         <Text style={styles.bodyText}>
           {notificationsEnabled
             ? 'Scheduled on this device, so medicine reminders can arrive while the app is closed.'
@@ -950,7 +976,7 @@ async function syncDailyNotifications(reminders: Reminder[]) {
       Notifications.cancelScheduledNotificationAsync(notification.identifier),
     ),
   );
-  for (const reminder of reminders) {
+  for (const reminder of reminders.filter((item) => item.repeatDaily)) {
     const [hour, minute] = reminder.time.split(':').map(Number);
     await Notifications.scheduleNotificationAsync({
       content: {

@@ -1,92 +1,231 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import type { User } from '@supabase/supabase-js';
 import './App.css';
 import Intro from './Intro';
 import Login from './log';
 import ResetPassword from './pass';
 import { medicineOptions } from './data/medicineOptions';
+import { isSupabaseConfigured, supabase, type ReminderRow } from './supabase';
 
 type Reminder = {
-  id: number;
+  id: string;
   name: string;
   dose: string;
   time: string;
   period: string;
   color: string;
+  repeatDaily: boolean;
+  lastTakenOn: string | null;
   status: 'upcoming' | 'due' | 'taken';
-};
-
-type LocalUser = { name: string; email: string; password: string };
-
-const DATA_VERSION = '4';
-if (localStorage.getItem('mednotify-data-version') !== DATA_VERSION) {
-  localStorage.removeItem('mednotify-users');
-  localStorage.removeItem('mednotify-session');
-  localStorage.removeItem('mednotify-reminders');
-  localStorage.setItem('mednotify-data-version', DATA_VERSION);
-}
-
-const getUsers = (): LocalUser[] => {
-  const saved = localStorage.getItem('mednotify-users');
-  if (!saved) return [];
-  try {
-    return JSON.parse(saved) as LocalUser[];
-  } catch {
-    localStorage.removeItem('mednotify-users');
-    return [];
-  }
 };
 
 const formatDate = () =>
   new Intl.DateTimeFormat('en-US', { weekday: 'long', month: 'long', day: 'numeric' }).format(new Date());
 
+const getErrorMessage = (error: unknown) => {
+  if (error instanceof Error) return error.message;
+  if (typeof error === 'object' && error !== null && 'message' in error && typeof error.message === 'string') {
+    return error.message;
+  }
+  return 'Please try again.';
+};
+
+const localDateKey = (date = new Date()) => {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+};
+
+const to24HourTime = (hour: number, minute: number, period: string) => {
+  const hour24 = (hour % 12) + (period === 'PM' ? 12 : 0);
+  return `${String(hour24).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
+};
+
+const formatTimeLabel = (time: string) => {
+  const [hours, minutes] = time.split(':').map(Number);
+  const hour = hours % 12 || 12;
+  const period = hours >= 12 ? 'PM' : 'AM';
+  return `${String(hour).padStart(2, '0')}:${String(minutes).padStart(2, '0')} ${period}`;
+};
+
+const nextOccurrenceForTime = (time: string, now = new Date()) => {
+  const [hours, minutes] = time.split(':').map(Number);
+  const next = new Date(now);
+  next.setHours(hours, minutes, 0, 0);
+  if (next.getTime() <= now.getTime()) next.setDate(next.getDate() + 1);
+  return next;
+};
+
+const mapReminder = (row: ReminderRow): Reminder => {
+  const [hoursText, minutesText] = row.reminder_time.split(':');
+  const hours = Number(hoursText);
+  const minutes = Number(minutesText);
+  if (!Number.isInteger(hours) || hours < 0 || hours > 23 || !Number.isInteger(minutes) || minutes < 0 || minutes > 59) {
+    throw new Error(`The saved reminder time for ${row.name} is invalid.`);
+  }
+  const period = hours >= 12 ? 'PM' : 'AM';
+  const displayHour = hours % 12 || 12;
+  const now = new Date();
+  const today = localDateKey(now);
+  const scheduledAt = new Date(now);
+  scheduledAt.setHours(hours, minutes, 0, 0);
+  const createdAt = new Date(row.created_at);
+  const addedAfterTodayReminderTime = localDateKey(createdAt) === today
+    && scheduledAt.getTime() <= createdAt.getTime();
+
+  return {
+    id: row.id,
+    name: row.name,
+    dose: row.dose,
+    time: `${String(displayHour).padStart(2, '0')}:${String(minutes).padStart(2, '0')}`,
+    period,
+    color: 'sky',
+    repeatDaily: row.repeat_daily ?? true,
+    lastTakenOn: row.last_taken_on,
+    status: row.last_taken_on === today
+      ? 'taken'
+      : scheduledAt.getTime() <= now.getTime() && !addedAfterTodayReminderTime ? 'due' : 'upcoming',
+  };
+};
+
 function App() {
-  const [isBooting, setIsBooting] = useState(true);
-  const [isDashboardLoading, setIsDashboardLoading] = useState(false);
+  const [isBooting, setIsBooting] = useState(isSupabaseConfigured);
+  const [isAuthReady, setIsAuthReady] = useState(!isSupabaseConfigured);
   const [hasSeenIntro, setHasSeenIntro] = useState(() => localStorage.getItem('mednotify-intro-seen') === 'true');
-  const [currentUser, setCurrentUser] = useState<LocalUser | null>(() => {
-    const session = localStorage.getItem('mednotify-session');
-    if (!session) return null;
-    return getUsers().find((user) => user.email === session) ?? null;
-  });
-  const [authView, setAuthView] = useState<'login' | 'reset'>('login');
-  const [reminders, setReminders] = useState<Reminder[]>(() => {
-    const saved = localStorage.getItem('mednotify-reminders');
-    return saved ? JSON.parse(saved) : [];
-  });
+  const [currentUser, setCurrentUser] = useState<User | null>(null);
+  const [authView, setAuthView] = useState<'login' | 'reset' | 'update-password'>('login');
+  const [scheduleState, setScheduleState] = useState<{
+    userId: string;
+    reminders: Reminder[];
+    error: string;
+  } | null>(null);
   const [isAdding, setIsAdding] = useState(false);
   const [medicineSearch, setMedicineSearch] = useState('');
   const [selectedMedicine, setSelectedMedicine] = useState('');
   const [activeTab, setActiveTab] = useState('Today');
   const [activeSection, setActiveSection] = useState<'overview' | 'history' | 'settings'>('overview');
   const [notificationsEnabled, setNotificationsEnabled] = useState(() => localStorage.getItem('mednotify-notifications') === 'true');
+  const [isHeaderScrolling, setIsHeaderScrolling] = useState(false);
+  const [reminderTime, setReminderTime] = useState('09:00');
+  const [repeatDaily, setRepeatDaily] = useState(true);
+  const [localToday, setLocalToday] = useState(localDateKey);
   const [notice, setNotice] = useState('');
 
+  const reminders = useMemo(
+    () => currentUser && scheduleState?.userId === currentUser.id
+      ? scheduleState.reminders.map((reminder) => (
+          reminder.status === 'taken' && reminder.lastTakenOn !== localToday
+            ? { ...reminder, status: 'upcoming' as const }
+            : reminder
+        ))
+      : [],
+    [currentUser, localToday, scheduleState]
+  );
+  const scheduleError = currentUser && scheduleState?.userId === currentUser.id
+    ? scheduleState.error
+    : '';
+  const isLoadingReminders = currentUser !== null && scheduleState?.userId !== currentUser.id;
+
   useEffect(() => {
-    const timer = window.setTimeout(() => setIsBooting(false), 1200);
-    return () => window.clearTimeout(timer);
+    if (!supabase) return;
+
+    let active = true;
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
+      if (!active) return;
+      setCurrentUser(session?.user ?? null);
+      if (event === 'PASSWORD_RECOVERY') setAuthView('update-password');
+      if (event === 'SIGNED_OUT') {
+        setAuthView('login');
+        setScheduleState(null);
+      }
+    });
+
+    void supabase.auth.getSession().then(({ data, error }) => {
+      if (!active) return;
+      if (error) setNotice(`Could not restore your sign-in: ${error.message}`);
+      setCurrentUser(data.session?.user ?? null);
+      setIsAuthReady(true);
+    }).catch((error: unknown) => {
+      if (!active) return;
+      setNotice(`Could not restore your sign-in: ${getErrorMessage(error)}`);
+      setIsAuthReady(true);
+    });
+
+    return () => {
+      active = false;
+      subscription.unsubscribe();
+    };
   }, []);
 
   useEffect(() => {
-    if (!isDashboardLoading) return;
-    const timer = window.setTimeout(() => setIsDashboardLoading(false), 550);
+    if (!isAuthReady || !supabase) return;
+    const timer = window.setTimeout(() => setIsBooting(false), 1200);
     return () => window.clearTimeout(timer);
-  }, [isDashboardLoading]);
+  }, [isAuthReady]);
 
   useEffect(() => {
-    localStorage.setItem('mednotify-reminders', JSON.stringify(reminders));
-  }, [reminders]);
+    let idleTimer: number | undefined;
+    const handleScroll = () => {
+      setIsHeaderScrolling(true);
+      if (idleTimer !== undefined) window.clearTimeout(idleTimer);
+      idleTimer = window.setTimeout(() => setIsHeaderScrolling(false), 900);
+    };
+    window.addEventListener('scroll', handleScroll, { passive: true });
+    return () => {
+      window.removeEventListener('scroll', handleScroll);
+      if (idleTimer !== undefined) window.clearTimeout(idleTimer);
+    };
+  }, []);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      const today = localDateKey();
+      setLocalToday((current) => current === today ? current : today);
+    }, 60_000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
+    if (!currentUser || !supabase) return;
+
+    let active = true;
+    void (async () => {
+      try {
+        const { data, error } = await supabase
+          .from('medication_reminders')
+          .select('*')
+          .eq('user_id', currentUser.id)
+          .order('reminder_time');
+        if (error) throw error;
+        if (active) {
+          setScheduleState({
+            userId: currentUser.id,
+            reminders: data.map(mapReminder),
+            error: '',
+          });
+        }
+      } catch (error: unknown) {
+        if (!active) return;
+        const message = getErrorMessage(error);
+        setScheduleState({ userId: currentUser.id, reminders: [], error: message });
+        setNotice(`Could not load your schedule: ${message}`);
+      }
+    })();
+
+    return () => {
+      active = false;
+    };
+  }, [currentUser]);
 
   useEffect(() => {
     if (!notificationsEnabled) return;
     const checkReminders = () => {
       const now = new Date();
-      reminders.filter((reminder) => reminder.status !== 'taken').forEach((reminder) => {
+      reminders.filter((reminder) => reminder.repeatDaily && reminder.lastTakenOn !== localDateKey(now)).forEach((reminder) => {
         const [rawHour, minute] = reminder.time.split(':').map(Number);
         const hour = reminder.period === 'PM' && rawHour !== 12 ? rawHour + 12 : reminder.period === 'AM' && rawHour === 12 ? 0 : rawHour;
         const reminderTime = new Date();
         reminderTime.setHours(hour, minute, 0, 0);
         const minutesUntil = Math.round((reminderTime.getTime() - now.getTime()) / 60000);
-        const notificationKey = `mednotify-notified-${reminder.id}-${now.toISOString().slice(0, 10)}`;
+        const notificationKey = `mednotify-notified-${reminder.id}-${localDateKey(now)}`;
         if (minutesUntil >= 0 && minutesUntil <= 10 && !localStorage.getItem(notificationKey)) {
           localStorage.setItem(notificationKey, 'true');
           const message = `${reminder.name} · ${reminder.dose} is due at ${reminder.time} ${reminder.period}.`;
@@ -108,70 +247,166 @@ function App() {
     return reminders;
   }, [activeTab, reminders]);
   const filteredMedicines = useMemo(() => medicineOptions.filter((medicine) => medicine.toLowerCase().includes(medicineSearch.toLowerCase())), [medicineSearch]);
+  const [hourText, minuteText] = reminderTime.split(':');
+  const hour24 = Number(hourText);
+  const selectedHour = hour24 % 12 || 12;
+  const selectedPeriod = hour24 >= 12 ? 'PM' : 'AM';
+  const nextOccurrence = nextOccurrenceForTime(reminderTime);
+  const nextReminderLabel = `${localDateKey(nextOccurrence) === localDateKey() ? 'Today' : 'Tomorrow'} at ${formatTimeLabel(reminderTime)}`;
 
   const openAddModal = () => {
     setMedicineSearch('');
     setSelectedMedicine('');
+    setReminderTime('09:00');
+    setRepeatDaily(true);
     setIsAdding(true);
   };
 
-  const updateStatus = (id: number, status: Reminder['status']) => {
-    setReminders((current) =>
-      current.map((reminder) => (reminder.id === id ? { ...reminder, status } : reminder))
-    );
-    setNotice(status === 'taken' ? 'Marked as taken. Nice work.' : 'Reminder snoozed for later.');
+  const updateStatus = async (id: string, status: Reminder['status']) => {
+    if (!supabase || !currentUser) return;
+    try {
+      const { error } = await supabase
+        .from('medication_reminders')
+        .update({ last_taken_on: status === 'taken' ? localDateKey() : null })
+        .eq('id', id)
+        .eq('user_id', currentUser.id)
+        .select('id')
+        .single();
+      if (error) throw new Error(error.message);
+    } catch (error: unknown) {
+      setNotice(`Could not update the dose: ${getErrorMessage(error)}`);
+      return;
+    }
+
+    setScheduleState((current) => current?.userId === currentUser.id
+      ? {
+          ...current,
+          reminders: current.reminders.map((reminder) => (reminder.id === id
+            ? { ...reminder, status, lastTakenOn: status === 'taken' ? localDateKey() : null }
+            : reminder)),
+        }
+      : current);
+    setNotice(status === 'taken' ? 'Marked as taken. Nice work.' : 'Dose status updated.');
     window.setTimeout(() => setNotice(''), 2600);
   };
 
-  const removeReminder = (id: number) => {
-    setReminders((current) => current.filter((reminder) => reminder.id !== id));
+  const removeReminder = async (id: string) => {
+    if (!supabase || !currentUser) return;
+    try {
+      const { error } = await supabase
+        .from('medication_reminders')
+        .delete()
+        .eq('id', id)
+        .eq('user_id', currentUser.id)
+        .select('id')
+        .single();
+      if (error) throw error;
+    } catch (error: unknown) {
+      setNotice(`Could not remove the medicine: ${getErrorMessage(error)}`);
+      return;
+    }
+    setScheduleState((current) => current?.userId === currentUser.id
+      ? { ...current, reminders: current.reminders.filter((reminder) => reminder.id !== id) }
+      : current);
     setNotice('Medicine removed from your schedule.');
     window.setTimeout(() => setNotice(''), 2600);
   };
 
-  const addReminder = (event: FormEvent<HTMLFormElement>) => {
+  const addReminder = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (!supabase || !currentUser) {
+      setNotice('Sign in before saving a medicine.');
+      return;
+    }
     const form = new FormData(event.currentTarget);
-    const time = String(form.get('time'));
-    const [hour] = time.split(':').map(Number);
-    const period = hour >= 12 ? 'PM' : 'AM';
-    const displayHour = hour % 12 || 12;
-    setReminders((current) => [
-      ...current,
-      {
-        id: Date.now(),
-        name: String(form.get('name')),
-        dose: String(form.get('dose')),
-        time: `${String(displayHour).padStart(2, '0')}:${time.split(':')[1]}`,
-        period,
-        color: 'sky',
-        status: 'upcoming',
-      },
-    ]);
+    const time = reminderTime;
+    try {
+      const { data, error } = await supabase
+        .from('medication_reminders')
+        .insert({
+          user_id: currentUser.id,
+          name: String(form.get('name')).trim(),
+          dose: String(form.get('dose')).trim(),
+          reminder_time: `${time}:00`,
+          repeat_daily: repeatDaily,
+        })
+        .select('*')
+        .single();
+      if (error) throw error;
+
+      const savedReminder = mapReminder(data);
+      setScheduleState((current) => ({
+        userId: currentUser.id,
+        reminders: current?.userId === currentUser.id
+          ? [...current.reminders, savedReminder]
+          : [savedReminder],
+        error: '',
+      }));
+    } catch (error: unknown) {
+      setNotice(`Could not save the medicine: ${getErrorMessage(error)}`);
+      return;
+    }
+
     setIsAdding(false);
-    setNotice('New medicine added to your schedule.');
+    setNotice(repeatDaily
+      ? 'New medicine added. Its phone reminder will repeat every day.'
+      : 'New medicine added. Daily repeat is off.');
     window.setTimeout(() => setNotice(''), 2600);
   };
 
-  const login = (email: string, password: string) => {
-    const user = getUsers().find((item) => item.email === email.trim().toLowerCase() && item.password === password);
-    if (!user) return 'That email and password do not match our local account data.';
-    localStorage.setItem('mednotify-session', user.email);
-    setCurrentUser(user);
-    setIsDashboardLoading(true);
-    return null;
+  const login = async (email: string, password: string) => {
+    if (!supabase) throw new Error('Supabase is not configured. Check the browser environment settings.');
+    const { error } = await supabase.auth.signInWithPassword({
+      email: email.trim().toLowerCase(),
+      password,
+    });
+    if (error) throw new Error(error.message);
+    setAuthView('login');
   };
 
-  const createAccount = (name: string, email: string, password: string) => {
-    const users = getUsers();
-    const normalizedEmail = email.trim().toLowerCase();
-    if (users.some((user) => user.email === normalizedEmail)) return 'An account with that email already exists.';
-    const user = { name: name.trim(), email: normalizedEmail, password };
-    localStorage.setItem('mednotify-users', JSON.stringify([...users, user]));
-    localStorage.setItem('mednotify-session', user.email);
-    setCurrentUser(user);
-    setIsDashboardLoading(true);
-    return null;
+  const createAccount = async (name: string, email: string, password: string) => {
+    if (!supabase) throw new Error('Supabase is not configured. Check the browser environment settings.');
+    const { data, error } = await supabase.auth.signUp({
+      email: email.trim().toLowerCase(),
+      password,
+      options: {
+        data: { full_name: name.trim() },
+        emailRedirectTo: window.location.origin,
+      },
+    });
+    if (error) throw new Error(error.message);
+    setAuthView('login');
+    return data.session ? undefined : 'Account created. Check your email to confirm it, then sign in.';
+  };
+
+  const requestPasswordReset = async (email: string) => {
+    if (!supabase) throw new Error('Supabase is not configured. Check the browser environment settings.');
+    const { error } = await supabase.auth.resetPasswordForEmail(email.trim().toLowerCase(), {
+      redirectTo: window.location.origin,
+    });
+    if (error) throw new Error(error.message);
+  };
+
+  const updatePassword = async (password: string) => {
+    if (!supabase) throw new Error('Supabase is not configured. Check the browser environment settings.');
+    const { error } = await supabase.auth.updateUser({ password });
+    if (error) throw error;
+    setAuthView('login');
+    setNotice('Your password has been updated.');
+  };
+
+  const signOut = async () => {
+    if (!supabase) return;
+    try {
+      const { error } = await supabase.auth.signOut();
+      if (error) throw new Error(error.message);
+    } catch (error: unknown) {
+      setNotice(`Could not sign out: ${getErrorMessage(error)}`);
+      return;
+    }
+    setCurrentUser(null);
+    setScheduleState(null);
+    setAuthView('login');
   };
 
   const enableNotifications = async () => {
@@ -189,14 +424,29 @@ function App() {
     }
   };
 
-  const showHelp = () => setNotice('Add a medicine, enable notifications in Settings, then keep this app open for reminders.');
+  const showHelp = () => setNotice('Choose “Yes” for a daily intake to repeat its reminder every day. If today’s selected time has passed, the next reminder is tomorrow. Browser reminders require this tab to stay open.');
+  const metadataName = currentUser?.user_metadata.full_name;
+  const displayName = typeof metadataName === 'string' && metadataName.trim()
+    ? metadataName.trim()
+    : currentUser?.email?.split('@')[0] || 'there';
 
-  if (isBooting) {
-    return <main className="boot-screen"><div className="boot-logo">+</div><div className="boot-wordmark">med<span>notify</span></div><div className="boot-loader" aria-label="Loading local data"><i /><i /><i /></div><p>Preparing your care space</p></main>;
+  if (isBooting || !isAuthReady) {
+    return <main className="boot-screen"><div className="boot-logo">+</div><div className="boot-wordmark">med<span>notify</span></div><div className="boot-loader" aria-label="Checking your account"><i /><i /><i /></div><p>Preparing your care space</p></main>;
   }
 
-  if (currentUser && isDashboardLoading) {
-    return <main className="dashboard-skeleton"><div className="skeleton-sidebar" /><section className="skeleton-content"><div className="skeleton-line title" /><div className="skeleton-line subtitle" /><div className="skeleton-cards"><div /><div /></div><div className="skeleton-line section" /><div className="skeleton-rows"><i /><i /><i /></div></section></main>;
+  if (!isSupabaseConfigured) {
+    return <main className="login-page"><section className="login-panel"><div className="login-brand brand"><span className="brand-mark">+</span><span>med<span>notify</span></span></div><h1>Connect Supabase</h1><p className="subheading">Set EXPO_PUBLIC_SUPABASE_URL and EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY in Mednotify/.env, then restart Vite.</p></section></main>;
+  }
+
+  if (authView === 'reset' || authView === 'update-password') {
+    return (
+      <ResetPassword
+        isUpdatingPassword={authView === 'update-password'}
+        onBack={() => setAuthView('login')}
+        onRequestReset={requestPasswordReset}
+        onUpdatePassword={updatePassword}
+      />
+    );
   }
 
   if (!currentUser && !hasSeenIntro) {
@@ -209,7 +459,7 @@ function App() {
   }
 
   if (!currentUser) {
-    return authView === 'reset' ? <ResetPassword onBack={() => setAuthView('login')} /> : <Login onLogin={login} onCreateAccount={createAccount} onForgotPassword={() => setAuthView('reset')} />;
+    return <Login onLogin={login} onCreateAccount={createAccount} onForgotPassword={() => setAuthView('reset')} />;
   }
 
   return (
@@ -234,15 +484,15 @@ function App() {
         <div className="sidebar-footer">
           <div className="avatar">AM</div>
           <div>
-            <strong>{currentUser.name}</strong>
+            <strong>{displayName}</strong>
             <small>Personal plan</small>
           </div>
-          <button className="more" aria-label="Sign out" onClick={() => { localStorage.removeItem('mednotify-session'); setCurrentUser(null); }}>•••</button>
+          <button className="more" aria-label="Sign out" onClick={() => { void signOut(); }}>•••</button>
         </div>
       </aside>
 
       <main className="main-content">
-        <header className="topbar">
+        <header className={`topbar${isHeaderScrolling ? ' is-scrolling' : ''}`}>
           <div className="mobile-brand brand">
             <span className="brand-mark">+</span>
             <span>med<span>notify</span></span>
@@ -255,13 +505,13 @@ function App() {
           </div>
         </header>
         <section className="content-wrap">
-          {activeSection === 'settings' && <div className="settings-view"><p className="eyebrow">Preferences</p><h1>Settings</h1><p className="subheading">Control how mednotify keeps you on track.</p><div className="settings-card"><div><h2>Mobile notifications</h2><p>{notificationsEnabled ? 'Enabled. You will be notified up to 10 minutes before a dose.' : 'Enable browser notifications to receive dose reminders.'}</p></div><button className="primary-button" onClick={enableNotifications}>{notificationsEnabled ? 'Notifications enabled' : 'Enable notifications'}</button></div><div className="settings-card"><div><h2>Local account</h2><p>{currentUser.email}</p></div><button className="secondary-button" onClick={() => { localStorage.removeItem('mednotify-session'); setCurrentUser(null); }}>Sign out</button></div></div>}
+          {activeSection === 'settings' && <div className="settings-view"><p className="eyebrow">Preferences</p><h1>Settings</h1><p className="subheading">Control how mednotify keeps you on track.</p><div className="settings-card"><div><h2>Browser notifications</h2><p>{notificationsEnabled ? 'Enabled. Keep this tab open to receive reminders up to 10 minutes before each daily dose.' : 'Enable browser notifications to receive dose reminders while this tab is open.'}</p></div><button className="primary-button" onClick={enableNotifications}>{notificationsEnabled ? 'Notifications enabled' : 'Enable notifications'}</button></div><div className="settings-card"><div><h2>Supabase account</h2><p>{currentUser.email}</p></div><button className="secondary-button" onClick={() => { void signOut(); }}>Sign out</button></div></div>}
           {activeSection === 'history' && <div className="history-view"><p className="eyebrow">Your routine</p><h1>Medicine history</h1><p className="subheading">A quick look at your current dose records.</p><div className="history-card">{reminders.filter((reminder) => reminder.status === 'taken').length > 0 ? reminders.filter((reminder) => reminder.status === 'taken').map((reminder) => <div className="history-item" key={reminder.id}><span className="success-icon">✓</span><div><strong>{reminder.name}</strong><small>{reminder.dose} · Taken today at {reminder.time} {reminder.period}</small></div></div>) : <div className="empty-state"><div className="empty-icon">◷</div><h3>No doses recorded yet</h3><p>Mark a scheduled medicine as taken and it will appear here.</p></div>}</div></div>}
           {activeSection === 'overview' && <>
           <div className="page-heading">
             <div>
               <p className="eyebrow">{formatDate()}</p>
-              <h1>Good morning, {currentUser.name.split(' ')[0]}</h1>
+              <h1>Good morning, {displayName.split(' ')[0]}</h1>
               <p className="subheading">Stay on track, one dose at a time.</p>
             </div>
             <button className="primary-button" onClick={openAddModal}>
@@ -319,7 +569,7 @@ function App() {
           </div>
 
           <div className="medicine-list">
-            {visibleReminders.length === 0 ? <div className="empty-state"><div className="empty-icon">+</div><h3>Your schedule is ready to begin</h3><p>Add your first medicine and choose when you want to be reminded.</p><button className="primary-button" onClick={openAddModal}><b>+</b> Add your first medicine</button></div> : visibleReminders.map((reminder) => (
+            {isLoadingReminders ? <div className="empty-state"><div className="empty-icon">◷</div><h3>Loading your schedule</h3><p>Syncing your medicines from Supabase.</p></div> : scheduleError ? <div className="empty-state"><div className="empty-icon">!</div><h3>Could not load your schedule</h3><p>{scheduleError}</p></div> : visibleReminders.length === 0 ? <div className="empty-state"><div className="empty-icon">+</div><h3>Your schedule is ready to begin</h3><p>Add your first medicine and choose when you want to be reminded.</p><button className="primary-button" onClick={openAddModal}><b>+</b> Add your first medicine</button></div> : visibleReminders.map((reminder) => (
               <article className={`medicine-row ${reminder.status}`} key={reminder.id}>
                 <div className={`medicine-icon ${reminder.color}`}>✚</div>
                 <div className="medicine-info">
@@ -329,6 +579,7 @@ function App() {
                 <div className="medicine-time">
                   <strong>{reminder.time}</strong>
                   <span>{reminder.period}</span>
+                  <span className="repeat-note">{reminder.repeatDaily ? 'Repeats daily' : 'Daily repeat off'}</span>
                 </div>
                 <div className={`status-pill ${reminder.status}`}>
                   {reminder.status === 'taken' ? 'Taken' : reminder.status === 'due' ? 'Due now' : 'Upcoming'}
@@ -393,10 +644,64 @@ function App() {
               Dosage
               <input name="dose" placeholder="e.g. 1 tablet" required />
             </label>
-            <label>
-              Time
-              <input name="time" type="time" defaultValue="09:00" required />
-            </label>
+            <div className="repeat-setting">
+              <div>
+                <label htmlFor="daily-intake">Is this a daily intake?</label>
+                <p id="daily-intake-help">
+                  {repeatDaily
+                    ? 'Yes — the phone reminder repeats every day at this time.'
+                    : 'No — this medicine will not have a recurring phone reminder.'}
+                </p>
+              </div>
+              <input
+                id="daily-intake"
+                name="repeatDaily"
+                type="checkbox"
+                role="switch"
+                aria-describedby="daily-intake-help"
+                checked={repeatDaily}
+                onChange={(event) => setRepeatDaily(event.target.checked)}
+              />
+            </div>
+            <div className="time-field">
+              <span className="time-field-label">Reminder time</span>
+              <div className="time-picker-control" role="group" aria-label="Choose reminder time">
+                <select
+                  aria-label="Hour"
+                  value={String(selectedHour).padStart(2, '0')}
+                  onChange={(event) => setReminderTime(to24HourTime(Number(event.target.value), Number(minuteText), selectedPeriod))}
+                >
+                  {Array.from({ length: 12 }, (_, index) => {
+                    const hour = String(index + 1).padStart(2, '0');
+                    return <option key={hour} value={hour}>{hour}</option>;
+                  })}
+                </select>
+                <span aria-hidden="true">:</span>
+                <select
+                  aria-label="Minute"
+                  value={minuteText}
+                  onChange={(event) => setReminderTime(to24HourTime(selectedHour, Number(event.target.value), selectedPeriod))}
+                >
+                  {Array.from({ length: 60 }, (_, minute) => {
+                    const value = String(minute).padStart(2, '0');
+                    return <option key={value} value={value}>{value}</option>;
+                  })}
+                </select>
+                <select
+                  aria-label="AM or PM"
+                  value={selectedPeriod}
+                  onChange={(event) => setReminderTime(to24HourTime(selectedHour, Number(minuteText), event.target.value))}
+                >
+                  <option value="AM">AM</option>
+                  <option value="PM">PM</option>
+                </select>
+              </div>
+              <p className="time-preview" aria-live="polite">
+                {repeatDaily
+                  ? `Next reminder: ${nextReminderLabel}. Repeats every day.`
+                  : 'Daily repetition is off; no recurring phone notification will be scheduled.'}
+              </p>
+            </div>
             <button className="primary-button full-width" type="submit">
               Save reminder
             </button>

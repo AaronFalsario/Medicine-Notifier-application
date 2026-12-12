@@ -7,6 +7,7 @@ export type Reminder = {
   name: string;
   dose: string;
   time: string;
+  repeatDaily: boolean;
   status: ReminderStatus;
   instructions: string | null;
   stockRemaining: number | null;
@@ -27,6 +28,7 @@ export type DoseLog = {
 };
 
 type OptionalReminderFields =
+  | 'repeat_daily'
   | 'instructions'
   | 'stock_remaining'
   | 'stock_unit'
@@ -44,6 +46,7 @@ export const isReminderRow = (value: unknown): value is ReminderRecord => {
     && typeof row.name === 'string'
     && typeof row.dose === 'string'
     && typeof row.reminder_time === 'string'
+    && (row.repeat_daily === undefined || typeof row.repeat_daily === 'boolean')
     && (typeof row.last_taken_on === 'string' || row.last_taken_on === null)
     && (row.instructions === undefined || typeof row.instructions === 'string' || row.instructions === null)
     && (row.stock_remaining === undefined || typeof row.stock_remaining === 'number' || row.stock_remaining === null)
@@ -73,6 +76,7 @@ export const isReminder = (value: unknown): value is Reminder => {
     && typeof reminder.name === 'string'
     && typeof reminder.dose === 'string'
     && typeof reminder.time === 'string'
+    && typeof reminder.repeatDaily === 'boolean'
     && (reminder.status === 'upcoming' || reminder.status === 'taken')
     && (typeof reminder.instructions === 'string' || reminder.instructions === null)
     && (typeof reminder.stockRemaining === 'number' || reminder.stockRemaining === null)
@@ -94,6 +98,7 @@ export const mapReminder = (row: ReminderRecord, today = localDateKey()): Remind
   name: row.name,
   dose: row.dose,
   time: row.reminder_time.slice(0, 5),
+  repeatDaily: row.repeat_daily ?? true,
   status: row.last_taken_on === today ? 'taken' : 'upcoming',
   instructions: row.instructions ?? null,
   stockRemaining: row.stock_remaining ?? null,

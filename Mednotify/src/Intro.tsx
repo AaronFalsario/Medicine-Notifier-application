@@ -1,4 +1,4 @@
-import { useRef, useState, type UIEvent } from 'react';
+import { useRef, useState, type KeyboardEvent, type UIEvent } from 'react';
 
 type IntroProps = {
   onComplete: () => void;
@@ -45,6 +45,16 @@ export default function Intro({ onComplete }: IntroProps) {
     setActiveIndex(Math.round(track.scrollLeft / track.clientWidth));
   };
 
+  const handleCarouselKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.key === 'ArrowRight') {
+      event.preventDefault();
+      goToSlide(Math.min(activeIndex + 1, slides.length - 1));
+    } else if (event.key === 'ArrowLeft') {
+      event.preventDefault();
+      goToSlide(Math.max(activeIndex - 1, 0));
+    }
+  };
+
   return (
     <main className="intro-page">
       <section className="intro-shell" aria-label="Introduction to MedNotify">
@@ -53,17 +63,26 @@ export default function Intro({ onComplete }: IntroProps) {
             <span className="brand-mark">+</span>
             <span>med<span>notify</span></span>
           </div>
-          <button type="button" className="intro-skip" onClick={onComplete}>Skip intro</button>
         </header>
 
         <div
           ref={trackRef}
           className="intro-track"
           onScroll={updateActiveSlide}
+          onKeyDown={handleCarouselKeyDown}
+          role="region"
+          aria-roledescription="carousel"
+          tabIndex={0}
           aria-label="Swipe left to learn about MedNotify"
         >
           {slides.map((slide, index) => (
-            <article className="intro-slide" key={slide.eyebrow} aria-label={`Introduction ${index + 1} of ${slides.length}`}>
+            <article
+              className="intro-slide"
+              key={slide.eyebrow}
+              role="group"
+              aria-roledescription="slide"
+              aria-label={`${index + 1} of ${slides.length}`}
+            >
               <div className="intro-art">
                 <span className="intro-icon">{slide.icon}</span>
                 <span className="intro-orbit intro-orbit-one" />
@@ -92,14 +111,13 @@ export default function Intro({ onComplete }: IntroProps) {
               />
             ))}
           </div>
-          <button
-            type="button"
-            className="primary-button intro-next"
-            onClick={() => activeIndex === slides.length - 1 ? onComplete() : goToSlide(activeIndex + 1)}
-          >
-            {activeIndex === slides.length - 1 ? 'Continue to sign in' : 'Next'}
-            <span>→</span>
-          </button>
+          {activeIndex === slides.length - 1 ? (
+            <button type="button" className="primary-button intro-continue" onClick={onComplete}>
+              Continue to login <span>→</span>
+            </button>
+          ) : (
+            <p className="intro-swipe-hint" aria-live="polite">Swipe left to continue</p>
+          )}
         </footer>
         <p className="intro-safety">For personal tracking only. Follow your healthcare provider’s instructions.</p>
       </section>
