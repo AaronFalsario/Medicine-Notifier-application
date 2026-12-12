@@ -1,0 +1,36 @@
+{
+  "expo": {
+    "name": "MedNotify",
+    "slug": "mednotify",
+    "version": "1.0.0",
+    "scheme": "mednotify",
+    "orientation": "portrait",
+    "userInterfaceStyle": "light",
+    "icon": "./src/assets/mednotify-icon.png",
+    "platforms": [
+      "ios",
+      "android"
+    ],
+    "ios": {
+      "bundleIdentifier": "com.mednotify.mobile",
+      "supportsTablet": false
+    },
+    "android": {
+      "package": "com.mednotify.mobile",
+      "adaptiveIcon": {
+        "foregroundImage": "./src/assets/mednotify-adaptive-icon.png",
+        "backgroundColor": "#287f68"
+      }
+    },
+    "plugins": [
+      "expo-notifications",
+      "@react-native-community/datetimepicker"
+    ],
+    "extra": {
+      "eas": {
+        "projectId": "be6c89c9-50a7-4393-b6a7-15f21712d9c5"
+      }
+    },
+    "owner": "aaron_21"
+  }
+}

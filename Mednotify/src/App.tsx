@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import './App.css';
+import Intro from './Intro';
 import Login from './log';
 import ResetPassword from './pass';
+import { medicineOptions } from './data/medicineOptions';
 
 type Reminder = {
   id: number;
@@ -37,29 +39,10 @@ const getUsers = (): LocalUser[] => {
 const formatDate = () =>
   new Intl.DateTimeFormat('en-US', { weekday: 'long', month: 'long', day: 'numeric' }).format(new Date());
 
-const medicineOptions = [
-  'Paracetamol (Biogesic)', 'Ibuprofen (Advil)', 'Mefenamic Acid', 'Naproxen (Flanax)', 'Aspirin',
-  'Alaxan FR', 'Celecoxib', 'Diclofenac', 'Etoricoxib (Arcoxia)', 'Tramadol', 'Bioflu', 'Neozep',
-  'Decolgen', 'Cetirizine (Allertec)', 'Loratadine (Claritin)', 'Diphenhydramine', 'Carbocisteine (Solmux)',
-  'Dextromethorphan', 'Ambroxol', 'Phenylephrine', 'Chlorphenamine maleate', 'Montelukast', 'Levocetirizine',
-  'Betamethasone', 'Amlodipine', 'Losartan', 'Atenolol', 'Metoprolol', 'Captopril', 'Enalapril', 'Valsartan',
-  'Telmisartan', 'Isosorbide Dinitrate', 'Isosorbide Mononitrate', 'Clonidine', 'Diltiazem', 'Carvedilol',
-  'Clopidogrel', 'Methyldopa', 'Tamsulosin', 'Atorvastatin', 'Rosuvastatin', 'Simvastatin', 'Fenofibrate',
-  'Metformin', 'Gliclazide', 'Insulin Glargine', 'Insulin 70/30', 'Dapagliflozin', 'Canagliflozin',
-  'Empagliflozin', 'Saxagliptin', 'Linagliptin', 'Vildagliptin', 'Alogliptin', 'Gabapentin', 'Orlistat',
-  'Brompheniramine', 'Loperamide', 'Bisacodyl', 'Magnesium Hydroxide (Kremil-S)', 'Gaviscon', 'Omeprazole',
-  'Pantoprazole', 'Ranitidine', 'Domperidone', 'Metoclopramide', 'Hyoscine butylbromide (Buscopan)',
-  'Dicycloverine', 'Simethicone', 'Ketoconazole', 'Mupirocin', 'Hydrocortisone', 'Clotrimazole',
-  'Povidone-iodine', 'Hydrogen peroxide', 'Calamine lotion', 'Retinol', 'Salicylic acid', 'Benzoyl peroxide',
-  'Silver sulfadiazine', 'Terbinafine', 'Multivitamins (Enervon C)', 'Multivitamins + Minerals (Centrum)',
-  'Vitamin C (Ceelin)', 'Vitamin E (Myra E)', 'Cherifer', 'Ferrous sulfate + Folic acid', 'Zinc supplements',
-  'Vitamin D3', 'Vitamin B-complex', 'Magnesium supplements', 'Omega-3', 'Calcium + Vitamin D', 'Glucosamine',
-  'Melatonin', 'Coenzyme Q10', 'Lagundi', 'Sambong', 'Tawa-tawa',
-];
-
 function App() {
   const [isBooting, setIsBooting] = useState(true);
   const [isDashboardLoading, setIsDashboardLoading] = useState(false);
+  const [hasSeenIntro, setHasSeenIntro] = useState(() => localStorage.getItem('mednotify-intro-seen') === 'true');
   const [currentUser, setCurrentUser] = useState<LocalUser | null>(() => {
     const session = localStorage.getItem('mednotify-session');
     if (!session) return null;
@@ -79,7 +62,7 @@ function App() {
   const [notice, setNotice] = useState('');
 
   useEffect(() => {
-    const timer = window.setTimeout(() => setIsBooting(false), 650);
+    const timer = window.setTimeout(() => setIsBooting(false), 1200);
     return () => window.clearTimeout(timer);
   }, []);
 
@@ -191,15 +174,6 @@ function App() {
     return null;
   };
 
-  const resetPassword = (email: string, password: string) => {
-    const users = getUsers();
-    const normalizedEmail = email.trim().toLowerCase();
-    if (!users.some((user) => user.email === normalizedEmail)) return 'No local account was found with that email.';
-    const updatedUsers = users.map((user) => user.email === normalizedEmail ? { ...user, password } : user);
-    localStorage.setItem('mednotify-users', JSON.stringify(updatedUsers));
-    return null;
-  };
-
   const enableNotifications = async () => {
     if (!('Notification' in window)) {
       setNotice('This browser does not support mobile notifications.');
@@ -225,8 +199,17 @@ function App() {
     return <main className="dashboard-skeleton"><div className="skeleton-sidebar" /><section className="skeleton-content"><div className="skeleton-line title" /><div className="skeleton-line subtitle" /><div className="skeleton-cards"><div /><div /></div><div className="skeleton-line section" /><div className="skeleton-rows"><i /><i /><i /></div></section></main>;
   }
 
+  if (!currentUser && !hasSeenIntro) {
+    return (
+      <Intro onComplete={() => {
+        localStorage.setItem('mednotify-intro-seen', 'true');
+        setHasSeenIntro(true);
+      }} />
+    );
+  }
+
   if (!currentUser) {
-    return authView === 'reset' ? <ResetPassword onBack={() => setAuthView('login')} onResetPassword={resetPassword} /> : <Login onLogin={login} onCreateAccount={createAccount} onForgotPassword={() => setAuthView('reset')} />;
+    return authView === 'reset' ? <ResetPassword onBack={() => setAuthView('login')} /> : <Login onLogin={login} onCreateAccount={createAccount} onForgotPassword={() => setAuthView('reset')} />;
   }
 
   return (
