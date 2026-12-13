@@ -1,4 +1,11 @@
 import type { DoseLogRow, ReminderRow } from './supabase';
+import {
+  addDaysToDateKey,
+  convertClockTime,
+  dateKeyInTimeZone,
+  DEFAULT_TIME_ZONE,
+  type TimeZoneId,
+} from '../timezones';
 
 export type ReminderStatus = 'upcoming' | 'taken';
 
@@ -86,20 +93,16 @@ export const isReminder = (value: unknown): value is Reminder => {
     && typeof reminder.createdAt === 'string';
 };
 
-export const localDateKey = (date = new Date()) => {
-  const year = date.getFullYear();
-  const month = String(date.getMonth() + 1).padStart(2, '0');
-  const day = String(date.getDate()).padStart(2, '0');
-  return `${year}-${month}-${day}`;
-};
+export const localDateKey = (date = new Date(), timeZone: TimeZoneId = DEFAULT_TIME_ZONE) =>
+  dateKeyInTimeZone(date, timeZone);
 
-export const mapReminder = (row: ReminderRecord, today = localDateKey()): Reminder => ({
+export const mapReminder = (row: ReminderRecord, timeZone: TimeZoneId = DEFAULT_TIME_ZONE): Reminder => ({
   id: row.id,
   name: row.name,
   dose: row.dose,
-  time: row.reminder_time.slice(0, 5),
+  time: convertClockTime(row.reminder_time, DEFAULT_TIME_ZONE, timeZone),
   repeatDaily: row.repeat_daily ?? true,
-  status: row.last_taken_on === today ? 'taken' : 'upcoming',
+  status: row.last_taken_on === localDateKey(new Date(), timeZone) ? 'taken' : 'upcoming',
   instructions: row.instructions ?? null,
   stockRemaining: row.stock_remaining ?? null,
   stockUnit: row.stock_unit ?? 'tablets/capsules',
@@ -108,24 +111,23 @@ export const mapReminder = (row: ReminderRecord, today = localDateKey()): Remind
   createdAt: row.created_at,
 });
 
-export const mapDoseLog = (row: DoseLogRow): DoseLog => ({
+export const mapDoseLog = (row: DoseLogRow, timeZone: TimeZoneId = DEFAULT_TIME_ZONE): DoseLog => ({
   id: row.id,
   reminderId: row.reminder_id,
   date: row.dose_date,
   takenAt: row.taken_at,
   medicineName: row.medicine_name,
   dose: row.dose,
-  time: row.reminder_time.slice(0, 5),
+  time: convertClockTime(row.reminder_time, DEFAULT_TIME_ZONE, timeZone),
 });
 
-export const recentDateKeys = (count = 7, today = new Date()) => {
-  const date = new Date(today);
-  date.setHours(12, 0, 0, 0);
-  return Array.from({ length: count }, () => {
-    const key = localDateKey(date);
-    date.setDate(date.getDate() - 1);
-    return key;
-  }).reverse();
+export const recentDateKeys = (
+  count = 7,
+  today = new Date(),
+  timeZone: TimeZoneId = DEFAULT_TIME_ZONE,
+) => {
+  const todayKey = localDateKey(today, timeZone);
+  return Array.from({ length: count }, (_, index) => addDaysToDateKey(todayKey, index - count + 1));
 };
 
 export const formatReminderTime = (time: string) => {

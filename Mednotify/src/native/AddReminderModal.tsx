@@ -18,6 +18,7 @@ import { formatReminderTime } from './reminders';
 
 type AddReminderModalProps = {
   visible: boolean;
+  timeZoneLabel: string;
   onClose: () => void;
   onSave: (
     name: string,
@@ -34,7 +35,7 @@ type AddReminderModalProps = {
   ) => Promise<void>;
 };
 
-export default function AddReminderModal({ visible, onClose, onSave }: AddReminderModalProps) {
+export default function AddReminderModal({ visible, timeZoneLabel, onClose, onSave }: AddReminderModalProps) {
   const [search, setSearch] = useState('');
   const [name, setName] = useState('');
   const [dose, setDose] = useState('');
@@ -285,7 +286,7 @@ export default function AddReminderModal({ visible, onClose, onSave }: AddRemind
                   thumbColor={repeatDaily ? '#287f68' : '#f4f4f4'}
                 />
               </View>
-              <Text style={styles.label}>Reminder time</Text>
+              <Text style={styles.label}>Reminder time · {timeZoneLabel}</Text>
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel={`${repeatDaily ? 'Daily reminder' : 'Reminder'} at ${formattedTime}`}

@@ -24,6 +24,10 @@ Install Expo Go on a development phone and scan the QR code. Sign-up and schedul
 
 The introduction is shown on the first launch of each installation and its completion is saved on the device. Android app-data backup is disabled so reinstalling the Android app starts with the introduction again; medicine schedules and accounts remain stored in Supabase.
 
+## Timezone settings
+
+Settings lets you choose Philippines time (Manila, UTC+8) or United Arab Emirates time (Dubai, UTC+4). The preference is saved to the signed-in account and shared by the browser and native app. Reminder times are stored relative to Manila; choosing Dubai converts the displayed time while preserving the same instant (for example, 9:00 AM Manila becomes 5:00 AM Dubai). Greetings and date-based tracking use the selected timezone. On Android, set the phone's system timezone to match the selected timezone so daily phone alarms arrive at the displayed time.
+
 ## Run the browser preview
 
 The browser preview uses the same Supabase project and public environment variables as the native app:

@@ -1,14 +1,16 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Animated,
   Alert,
   AppState,
   Linking,
+  Modal,
   Platform,
   Pressable,
   ScrollView,
   StyleSheet,
+  Switch,
   Text,
   TextInput,
   View,
@@ -34,8 +36,18 @@ import {
   type Reminder,
 } from './src/native/reminders';
 import { isSupabaseConfigured, supabase, type ReminderRow } from './src/native/supabase';
+import {
+  convertClockTime,
+  DEFAULT_TIME_ZONE,
+  formatDateInTimeZone,
+  getTimeZoneInfo,
+  greetingForTimeZone,
+  isTimeZoneId,
+  supportedTimeZones,
+  type TimeZoneId,
+} from './src/timezones';
 
-type Section = 'overview' | 'history' | 'settings';
+type Section = 'overview' | 'medicines' | 'history' | 'settings' | 'help';
 
 const ANDROID_CHANNEL = 'medication-reminders';
 const RESET_REDIRECT_URL = 'mednotify://reset-password';
@@ -50,6 +62,13 @@ Notifications.setNotificationHandler({
 });
 
 const errorMessage = (error: unknown, fallback?: string) => getErrorMessage(error, fallback);
+const notificationScheduleSignature = (reminders: Reminder[], timeZone: TimeZoneId) =>
+  JSON.stringify([
+    timeZone,
+    ...reminders
+      .filter((reminder) => reminder.repeatDaily)
+      .map((reminder) => [reminder.id, reminder.name, reminder.dose, reminder.time]),
+  ]);
 
 export default function App() {
   const [user, setUser] = useState<User | null>(null);
@@ -64,15 +83,35 @@ export default function App() {
   const [isLoadingHistory, setIsLoadingHistory] = useState(false);
   const [isAdding, setIsAdding] = useState(false);
   const [notificationsEnabled, setNotificationsEnabled] = useState(false);
+  const [selectedTimeZone, setSelectedTimeZone] = useState<TimeZoneId>(DEFAULT_TIME_ZONE);
+  const [clockNow, setClockNow] = useState(() => new Date());
+  const [isHelpModalVisible, setIsHelpModalVisible] = useState(false);
+  const [isTimeZoneModalVisible, setIsTimeZoneModalVisible] = useState(false);
+  const [pendingRemoval, setPendingRemoval] = useState<Reminder | null>(null);
   const [notice, setNotice] = useState('');
+  const notificationSyncQueue = useRef<Promise<void>>(Promise.resolve());
+  const notificationSyncVersion = useRef(0);
+  const scheduledNotificationSignature = useRef<string | null>(null);
 
   const showNotice = useCallback((message: string) => setNotice(message), []);
+  const applyAccountTimeZone = useCallback((accountUser: User | null) => {
+    const savedTimeZone = accountUser?.user_metadata.mednotify_time_zone;
+    if (typeof savedTimeZone !== 'string' || !isTimeZoneId(savedTimeZone)) return;
+    setSelectedTimeZone(savedTimeZone);
+    void AsyncStorage.setItem('mednotify:time-zone', savedTimeZone)
+      .catch((error: unknown) => showNotice(`Timezone loaded from your account but could not be cached on this phone: ${errorMessage(error)}`));
+  }, [showNotice]);
 
   useEffect(() => {
     if (!notice) return;
     const timer = setTimeout(() => setNotice(''), 8000);
     return () => clearTimeout(timer);
   }, [notice]);
+
+  useEffect(() => {
+    const timer = setInterval(() => setClockNow(new Date()), 60_000);
+    return () => clearInterval(timer);
+  }, []);
 
   useEffect(() => {
     sectionProgress.setValue(0);
@@ -96,6 +135,7 @@ export default function App() {
           await AsyncStorage.multiRemove([
             'mednotify:intro-seen',
             'mednotify:notifications-enabled',
+            'mednotify:time-zone',
           ]);
           await AsyncStorage.setItem('mednotify:installation-time', installMarker);
           if (active) {
@@ -105,13 +145,15 @@ export default function App() {
           return;
         }
 
-        const [introPreference, notificationPreference] = await AsyncStorage.multiGet([
+        const [introPreference, notificationPreference, timeZonePreference] = await AsyncStorage.multiGet([
           'mednotify:intro-seen',
           'mednotify:notifications-enabled',
+          'mednotify:time-zone',
         ]);
         if (active) {
           setHasSeenIntro(introPreference[1] === 'true');
           setNotificationsEnabled(notificationPreference[1] === 'true');
+          if (isTimeZoneId(timeZonePreference[1])) setSelectedTimeZone(timeZonePreference[1]);
         }
       } catch (error: unknown) {
         if (active) {
@@ -154,7 +196,7 @@ export default function App() {
       if (!Array.isArray(parsed) || !parsed.every(isReminderRow)) {
         throw new Error('Your saved offline medicine schedule is not valid. Connect to the internet to sync a fresh copy.');
       }
-      setReminders(parsed.map((row) => mapReminder(row)));
+      setReminders(parsed.map((row) => mapReminder(row, selectedTimeZone)));
       throw new Error(
         `Could not sync your schedule. Showing its saved copy. ${errorMessage(serverError)}`,
         { cause: serverError },
@@ -176,7 +218,7 @@ export default function App() {
       if (result.error) return await showSavedSchedule(result.error);
 
       const { data } = result;
-      const mapped = data.map((row) => mapReminder(row));
+      const mapped = data.map((row) => mapReminder(row, selectedTimeZone));
       setReminders(mapped);
       void AsyncStorage.setItem(`mednotify:reminders:${userId}`, JSON.stringify(data))
         .catch((cacheError: unknown) => showNotice(`Schedule synced, but its offline copy could not be saved: ${errorMessage(cacheError)}`));
@@ -184,7 +226,7 @@ export default function App() {
     } finally {
       setIsLoadingReminders(false);
     }
-  }, [showNotice]);
+  }, [selectedTimeZone, showNotice]);
 
   const loadDoseHistory = useCallback(async (userId: string) => {
     if (!supabase) throw new Error('Supabase is not configured.');
@@ -194,16 +236,16 @@ export default function App() {
         .from('medication_dose_logs')
         .select('*')
         .eq('user_id', userId)
-        .gte('dose_date', recentDateKeys(7)[0])
+        .gte('dose_date', recentDateKeys(7, new Date(), selectedTimeZone)[0])
         .order('dose_date', { ascending: false })
         .order('taken_at', { ascending: false });
       if (error) throw error;
       if (!data.every(isDoseLogRow)) throw new Error('The saved dose history is invalid and could not be loaded.');
-      setDoseLogs(data.map((row) => mapDoseLog(row)));
+      setDoseLogs(data.map((row) => mapDoseLog(row, selectedTimeZone)));
     } finally {
       setIsLoadingHistory(false);
     }
-  }, []);
+  }, [selectedTimeZone]);
 
   const refreshUserData = useCallback(async (userId: string) => {
     const [scheduleResult, historyResult] = await Promise.allSettled([
@@ -228,6 +270,7 @@ export default function App() {
     const { data: { subscription } } = client.auth.onAuthStateChange((_event, session) => {
       const nextUser = session?.user ?? null;
       setUser(nextUser);
+      applyAccountTimeZone(nextUser);
       if (nextUser) {
         setIsBooting(false);
         void refreshUserData(nextUser.id);
@@ -241,7 +284,7 @@ export default function App() {
     });
 
     return () => subscription.unsubscribe();
-  }, [refreshUserData]);
+  }, [applyAccountTimeZone, refreshUserData]);
 
   useEffect(() => {
     const client = supabase;
@@ -284,13 +327,28 @@ export default function App() {
   }, [refreshUserData, user]);
 
   useEffect(() => {
-    if (!notificationsEnabled) return;
-    void syncDailyNotifications(reminders)
-      .then((warnings) => {
-        if (warnings.length) showNotice(`New phone reminders are active, but some old copies could not be cleared and may cause duplicates: ${warnings.join(' ')}`);
-      })
-      .catch((error: unknown) => showNotice(`Medicine notifications could not be updated: ${errorMessage(error)}`));
-  }, [notificationsEnabled, reminders, showNotice]);
+    const signature = notificationScheduleSignature(reminders, selectedTimeZone);
+    const version = ++notificationSyncVersion.current;
+    if (!notificationsEnabled) {
+      scheduledNotificationSignature.current = null;
+      return;
+    }
+    if (scheduledNotificationSignature.current === signature) return;
+    const sync = notificationSyncQueue.current.then(async () => {
+      if (version !== notificationSyncVersion.current || scheduledNotificationSignature.current === signature) return;
+      const warnings = await syncDailyNotifications(reminders, selectedTimeZone);
+      scheduledNotificationSignature.current = signature;
+      if (version === notificationSyncVersion.current && warnings.length) {
+        showNotice(`New phone reminders are active, but some old copies could not be cleared and may cause duplicates: ${warnings.join(' ')}`);
+      }
+    });
+    notificationSyncQueue.current = sync.then(() => undefined, () => undefined);
+    void sync.catch((error: unknown) => {
+      if (version === notificationSyncVersion.current) {
+        showNotice(`Medicine notifications could not be updated: ${errorMessage(error)}`);
+      }
+    });
+  }, [notificationsEnabled, reminders, selectedTimeZone, showNotice]);
 
   const takenCount = reminders.filter((reminder) => reminder.status === 'taken').length;
   const progress = reminders.length ? Math.round((takenCount / reminders.length) * 100) : 0;
@@ -299,7 +357,8 @@ export default function App() {
   const displayName = typeof metadataName === 'string' && metadataName.trim()
     ? metadataName.trim()
     : user?.email?.split('@')[0] || 'there';
-  const todayLabel = new Intl.DateTimeFormat('en-US', { weekday: 'long', month: 'long', day: 'numeric' }).format(new Date());
+  const todayLabel = formatDateInTimeZone(clockNow, selectedTimeZone);
+  const greeting = greetingForTimeZone(clockNow, selectedTimeZone);
   const sectionOffset = sectionProgress.interpolate({ inputRange: [0, 1], outputRange: [8, 0] });
 
   const signIn = async (email: string, password: string) => {
@@ -357,7 +416,7 @@ export default function App() {
         user_id: user.id,
         name,
         dose,
-        reminder_time: `${time}:00`,
+        reminder_time: `${convertClockTime(time, selectedTimeZone, DEFAULT_TIME_ZONE)}:00`,
         repeat_daily: details.repeatDaily,
         instructions: details.instructions,
         stock_remaining: details.stockRemaining,
@@ -368,7 +427,7 @@ export default function App() {
       .select('*')
       .single();
     if (error) throw error;
-    const savedReminder = mapReminder(data);
+    const savedReminder = mapReminder(data, selectedTimeZone);
     const savedReminders = [...reminders.filter((reminder) => reminder.id !== savedReminder.id), savedReminder]
       .sort((left, right) => left.time.localeCompare(right.time));
     setReminders(savedReminders);
@@ -449,7 +508,7 @@ export default function App() {
       const { data, error } = await supabase.rpc('set_medication_dose_taken', {
         p_reminder_id: reminder.id,
         p_taken: taken,
-        p_dose_date: localDateKey(),
+        p_dose_date: localDateKey(new Date(), selectedTimeZone),
       });
       if (error) throw error;
       stockRemaining = data;
@@ -516,39 +575,38 @@ export default function App() {
   };
 
   const removeReminder = (reminder: Reminder) => {
-    const userId = user?.id;
-    Alert.alert('Remove medicine?', `Remove ${reminder.name} from your schedule?`, [
-      { text: 'Keep', style: 'cancel' },
-      {
-        text: 'Remove',
-        style: 'destructive',
-        onPress: () => {
-          if (!supabase || !userId) {
-            showNotice('Sign in again before removing a medicine.');
-            return;
-          }
-          void (async () => {
-            try {
-              const { error } = await supabase
-                .from('medication_reminders')
-                .delete()
-                .eq('id', reminder.id)
-                .eq('user_id', userId)
-                .select('id')
-                .single();
-              if (error) throw error;
-              setReminders((current) => current.filter((item) => item.id !== reminder.id));
-              showNotice('Medicine removed from your schedule.');
-            } catch (error) {
-              showNotice(`Could not remove ${reminder.name}: ${errorMessage(error)}`);
-            }
-          })();
-        },
-      },
-    ]);
+    setPendingRemoval(reminder);
   };
 
-  const enableNotifications = async (scheduledReminders: Reminder[] = reminders): Promise<boolean> => {
+  const confirmRemoveReminder = async () => {
+    if (!pendingRemoval) return;
+    const reminder = pendingRemoval;
+    const userId = user?.id;
+    setPendingRemoval(null);
+    if (!supabase || !userId) {
+      showNotice('Sign in again before removing a medicine.');
+      return;
+    }
+    try {
+      const { error } = await supabase
+        .from('medication_reminders')
+        .delete()
+        .eq('id', reminder.id)
+        .eq('user_id', userId)
+        .select('id')
+        .single();
+      if (error) throw error;
+      setReminders((current) => current.filter((item) => item.id !== reminder.id));
+      showNotice('Medicine removed from your schedule.');
+    } catch (error: unknown) {
+      showNotice(`Could not remove ${reminder.name}: ${errorMessage(error)}`);
+    }
+  };
+
+  const enableNotifications = async (
+    scheduledReminders: Reminder[] = reminders,
+    timeZone: TimeZoneId = selectedTimeZone,
+  ): Promise<boolean> => {
     if (Platform.OS === 'android') {
       await Notifications.setNotificationChannelAsync(ANDROID_CHANNEL, {
         name: 'Medicine reminders',
@@ -565,7 +623,10 @@ export default function App() {
       return false;
     }
 
-    const cleanupWarnings = await syncDailyNotifications(scheduledReminders);
+    notificationSyncVersion.current += 1;
+    await notificationSyncQueue.current;
+    const cleanupWarnings = await syncDailyNotifications(scheduledReminders, timeZone);
+    scheduledNotificationSignature.current = notificationScheduleSignature(scheduledReminders, timeZone);
     setNotificationsEnabled(true);
     try {
       await AsyncStorage.setItem('mednotify:notifications-enabled', 'true');
@@ -577,6 +638,61 @@ export default function App() {
       ? `Daily phone reminders are active, but some old copies could not be cleared and may cause duplicates: ${cleanupWarnings.join(' ')}`
       : 'Daily medicine notifications are enabled on this device.');
     return true;
+  };
+
+  const disableNotifications = async () => {
+    notificationSyncVersion.current += 1;
+    try {
+      await notificationSyncQueue.current;
+      await Notifications.cancelAllScheduledNotificationsAsync();
+      await AsyncStorage.setItem('mednotify:notifications-enabled', 'false');
+    } catch (error: unknown) {
+      showNotice(`Phone notifications could not be paused: ${errorMessage(error)}`);
+      return;
+    }
+    scheduledNotificationSignature.current = null;
+    setNotificationsEnabled(false);
+    showNotice('Phone notifications are paused. Your medicine schedule is unchanged.');
+  };
+
+  const chooseTimeZone = async (timeZone: TimeZoneId) => {
+    try {
+      await AsyncStorage.setItem('mednotify:time-zone', timeZone);
+    } catch (error: unknown) {
+      showNotice(`Could not save your timezone preference: ${errorMessage(error)}`);
+      return;
+    }
+    setReminders((current) => current.map((reminder) => ({
+      ...reminder,
+      time: convertClockTime(reminder.time, selectedTimeZone, timeZone),
+    })));
+    setDoseLogs((current) => current.map((log) => ({
+      ...log,
+      time: convertClockTime(log.time, selectedTimeZone, timeZone),
+    })));
+    setSelectedTimeZone(timeZone);
+    setIsTimeZoneModalVisible(false);
+    if (!supabase || !user) {
+      showNotice(`Timezone changed to ${getTimeZoneInfo(timeZone).country} on this phone. Existing reminder instants are preserved.`);
+      return;
+    }
+    try {
+      const { error } = await supabase.auth.updateUser({
+        data: { ...user.user_metadata, mednotify_time_zone: timeZone },
+      });
+      if (error) throw error;
+      showNotice(`Timezone changed to ${getTimeZoneInfo(timeZone).country}. Existing reminder instants are preserved and synced to your account.`);
+    } catch (error: unknown) {
+      showNotice(`Timezone changed on this phone, but could not sync to your account: ${errorMessage(error)}`);
+    }
+  };
+
+  const updateNotificationPreference = (enabled: boolean) => {
+    if (enabled) {
+      void enableNotifications().catch((error: unknown) => showNotice(errorMessage(error)));
+    } else {
+      void disableNotifications();
+    }
   };
 
   const snoozeReminder = async (reminder: Reminder) => {
@@ -712,7 +828,7 @@ export default function App() {
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="Help"
-            onPress={() => Alert.alert('Medicine reminders', 'For each medicine, choose whether its phone alarm repeats every day at the selected time. Allow notifications when prompted so daily alarms can arrive while the app is closed. If you skip permission, you can enable notifications in Settings. Always follow your healthcare provider’s instructions.')}
+            onPress={() => setIsHelpModalVisible(true)}
             style={styles.helpButton}
           >
             <Text style={styles.helpText}>?</Text>
@@ -724,7 +840,9 @@ export default function App() {
           {activeSection === 'overview' && (
             <Overview
               name={displayName}
+              greeting={greeting}
               todayLabel={todayLabel}
+              greeting={greeting}
               reminders={reminders}
               takenCount={takenCount}
               progress={progress}
@@ -737,15 +855,42 @@ export default function App() {
               onRestock={restockReminder}
             />
           )}
+          {activeSection === 'medicines' && (
+            <MedicineLibrary
+              reminders={reminders}
+              loading={isLoadingReminders}
+              onAdd={() => setIsAdding(true)}
+              onRemove={removeReminder}
+            />
+          )}
           {activeSection === 'history' && (
-            <History reminders={reminders} doseLogs={doseLogs} loading={isLoadingHistory} />
+            <History
+              reminders={reminders}
+              doseLogs={doseLogs}
+              loading={isLoadingHistory}
+              timeZone={selectedTimeZone}
+            />
           )}
           {activeSection === 'settings' && (
             <Settings
+              name={displayName}
               email={user.email ?? ''}
               notificationsEnabled={notificationsEnabled}
-              onEnableNotifications={() => void enableNotifications().catch((error: unknown) => showNotice(errorMessage(error)))}
+              timeZone={selectedTimeZone}
+              appVersion={Application.nativeApplicationVersion ?? 'Development build'}
+              onNotificationsChange={updateNotificationPreference}
+              onChangeTimeZone={() => setIsTimeZoneModalVisible(true)}
+              onShowHelp={() => setIsHelpModalVisible(true)}
+              onOpenHelpPage={() => setActiveSection('help')}
               onSignOut={() => void signOut().catch((error: unknown) => showNotice(errorMessage(error)))}
+            />
+          )}
+          {activeSection === 'help' && (
+            <HelpSafetyPage
+              timeZone={selectedTimeZone}
+              onBack={() => setActiveSection('settings')}
+              onChangeTimeZone={() => setIsTimeZoneModalVisible(true)}
+              onShowHelp={() => setIsHelpModalVisible(true)}
             />
           )}
           </Animated.View>
@@ -753,12 +898,30 @@ export default function App() {
 
         {notice ? <Text accessibilityRole="alert" style={styles.toast}>{notice}</Text> : null}
         <View style={styles.tabBar}>
-          <TabButton label="Today" icon="▦" active={activeSection === 'overview'} onPress={() => setActiveSection('overview')} />
+          <TabButton label="Today" icon="⌂" active={activeSection === 'overview'} onPress={() => setActiveSection('overview')} />
+          <TabButton label="Medicines" icon="✚" active={activeSection === 'medicines'} onPress={() => setActiveSection('medicines')} />
           <TabButton label="History" icon="◷" active={activeSection === 'history'} onPress={() => setActiveSection('history')} />
-          <TabButton label="Settings" icon="⚙" active={activeSection === 'settings'} onPress={() => setActiveSection('settings')} />
+          <TabButton label="Settings" icon="⚙" active={activeSection === 'settings' || activeSection === 'help'} onPress={() => setActiveSection('settings')} />
         </View>
 
-        <AddReminderModal visible={isAdding} onClose={() => setIsAdding(false)} onSave={addReminder} />
+        <AddReminderModal
+          visible={isAdding}
+          timeZoneLabel={getTimeZoneInfo(selectedTimeZone).label}
+          onClose={() => setIsAdding(false)}
+          onSave={addReminder}
+        />
+        <ReminderHelpModal visible={isHelpModalVisible} timeZone={selectedTimeZone} onClose={() => setIsHelpModalVisible(false)} />
+        <TimeZonePickerModal
+          visible={isTimeZoneModalVisible}
+          selectedTimeZone={selectedTimeZone}
+          onClose={() => setIsTimeZoneModalVisible(false)}
+          onSelect={(timeZone) => void chooseTimeZone(timeZone)}
+        />
+        <RemoveMedicineModal
+          reminder={pendingRemoval}
+          onCancel={() => setPendingRemoval(null)}
+          onConfirm={() => void confirmRemoveReminder()}
+        />
       </SafeAreaView>
     </SafeAreaProvider>
   );
@@ -766,6 +929,7 @@ export default function App() {
 
 function Overview({
   name,
+  greeting,
   todayLabel,
   reminders,
   takenCount,
@@ -779,6 +943,7 @@ function Overview({
   onRestock,
 }: {
   name: string;
+  greeting: string;
   todayLabel: string;
   reminders: Reminder[];
   takenCount: number;
@@ -818,7 +983,7 @@ function Overview({
   return (
     <View>
       <Text style={styles.eyebrow}>{todayLabel.toUpperCase()}</Text>
-      <Text style={styles.pageTitle}>Good morning, {name.split(' ')[0]}</Text>
+      <Text style={styles.pageTitle}>{greeting}, {name.split(' ')[0]}</Text>
       <Text style={styles.subtitle}>Stay on track, one dose at a time.</Text>
 
       <View style={styles.summaryGrid}>
@@ -970,17 +1135,121 @@ function Overview({
   );
 }
 
+function MedicineLibrary({
+  reminders,
+  loading,
+  onAdd,
+  onRemove,
+}: {
+  reminders: Reminder[];
+  loading: boolean;
+  onAdd: () => void;
+  onRemove: (reminder: Reminder) => void;
+}) {
+  const [query, setQuery] = useState('');
+  const filteredReminders = reminders.filter((reminder) =>
+    `${reminder.name} ${reminder.dose} ${reminder.instructions ?? ''}`.toLowerCase().includes(query.trim().toLowerCase()),
+  );
+
+  return (
+    <View style={styles.page}>
+      <Text style={styles.eyebrow}>YOUR CARE PLAN</Text>
+      <View style={styles.pageHeadingRow}>
+        <View style={styles.pageHeadingCopy}>
+          <Text style={styles.pageTitle}>My medicines</Text>
+          <Text style={styles.subtitle}>Review doses, instructions, and supply in one place.</Text>
+        </View>
+        <Pressable accessibilityRole="button" onPress={onAdd} style={styles.addButton}>
+          <Text style={styles.addButtonText}>+ Add</Text>
+        </Pressable>
+      </View>
+      <View style={styles.librarySummary}>
+        <Text style={styles.librarySummaryNumber}>{reminders.length}</Text>
+        <Text style={styles.librarySummaryText}>{reminders.length === 1 ? 'medicine in your plan' : 'medicines in your plan'}</Text>
+      </View>
+      {reminders.length > 0 ? (
+        <TextInput
+          value={query}
+          onChangeText={setQuery}
+          placeholder="Search medicines or instructions"
+          placeholderTextColor="#94a3a0"
+          style={styles.searchInput}
+          accessibilityLabel="Search your medicines"
+          returnKeyType="search"
+        />
+      ) : null}
+      {loading ? (
+        <ActivityIndicator style={styles.listLoading} color="#287f68" />
+      ) : filteredReminders.length ? (
+        filteredReminders.map((reminder) => (
+          <View key={reminder.id} style={styles.libraryCard}>
+            <View style={styles.libraryCardTop}>
+              <View style={styles.medicineIcon}><Text style={styles.medicineIconText}>✚</Text></View>
+              <View style={styles.libraryCardDetails}>
+                <Text numberOfLines={1} style={styles.medicineName}>{reminder.name}</Text>
+                <Text style={styles.medicineDose}>{reminder.dose}</Text>
+              </View>
+              <Text style={[styles.libraryStatus, reminder.repeatDaily ? styles.libraryStatusActive : styles.libraryStatusPaused]}>
+                {reminder.repeatDaily ? 'DAILY' : 'REPEAT OFF'}
+              </Text>
+            </View>
+            <View style={styles.libraryDetails}>
+              <Text style={styles.libraryDetailLabel}>REMINDER</Text>
+              <Text style={styles.libraryDetailValue}>{formatReminderTime(reminder.time)}</Text>
+              {reminder.instructions ? (
+                <>
+                  <Text style={styles.libraryDetailLabel}>INSTRUCTIONS</Text>
+                  <Text style={styles.libraryDetailValue}>{reminder.instructions}</Text>
+                </>
+              ) : null}
+              {reminder.stockRemaining !== null ? (
+                <>
+                  <Text style={styles.libraryDetailLabel}>SUPPLY</Text>
+                  <Text style={[styles.libraryDetailValue, reminder.stockRemaining <= reminder.lowStockThreshold && styles.lowStock]}>
+                    {reminder.stockRemaining} {reminder.stockUnit} remaining
+                  </Text>
+                </>
+              ) : null}
+            </View>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={`Remove ${reminder.name}`}
+              onPress={() => onRemove(reminder)}
+              style={styles.libraryRemoveButton}
+            >
+              <Text style={styles.libraryRemoveText}>Remove medicine</Text>
+            </Pressable>
+          </View>
+        ))
+      ) : (
+        <View style={styles.emptyCard}>
+          <Text style={styles.sectionTitle}>{query ? 'No matching medicines' : 'Your medicine plan is empty'}</Text>
+          <Text style={styles.bodyText}>{query ? 'Try another name or instruction.' : 'Add a medicine to build your personal care plan.'}</Text>
+          {!query ? (
+            <Pressable onPress={onAdd} style={styles.primaryButton}>
+              <Text style={styles.primaryButtonText}>Add your first medicine</Text>
+            </Pressable>
+          ) : null}
+        </View>
+      )}
+      <Text style={styles.safetyNote}>Keep this list up to date with the instructions from your healthcare provider.</Text>
+    </View>
+  );
+}
+
 function History({
   reminders,
   doseLogs,
   loading,
+  timeZone,
 }: {
   reminders: Reminder[];
   doseLogs: DoseLog[];
   loading: boolean;
+  timeZone: TimeZoneId;
 }) {
-  const days = recentDateKeys().map((date) => {
-    const activeReminders = reminders.filter((reminder) => localDateKey(new Date(reminder.createdAt)) <= date).length;
+  const days = recentDateKeys(7, new Date(), timeZone).map((date) => {
+    const activeReminders = reminders.filter((reminder) => localDateKey(new Date(reminder.createdAt), timeZone) <= date).length;
     const taken = doseLogs.filter((log) => log.date === date).length;
     const expected = Math.max(activeReminders, taken);
     return { date, taken, expected };
@@ -1003,8 +1272,13 @@ function History({
           <ActivityIndicator style={styles.listLoading} color="#287f68" />
         ) : days.map((day) => {
           const progress = day.expected ? Math.min(100, Math.round((day.taken / day.expected) * 100)) : 0;
-          const date = new Date(`${day.date}T12:00:00`);
-          const label = new Intl.DateTimeFormat(undefined, { weekday: 'short', month: 'numeric', day: 'numeric' }).format(date);
+          const date = new Date(`${day.date}T12:00:00Z`);
+          const label = new Intl.DateTimeFormat(undefined, {
+            timeZone,
+            weekday: 'short',
+            month: 'numeric',
+            day: 'numeric',
+          }).format(date);
           return (
             <View key={day.date} style={styles.weekRow}>
               <Text style={styles.weekLabel}>{label}</Text>
@@ -1028,7 +1302,7 @@ function History({
                 <View style={styles.medicineDetails}>
                   <Text numberOfLines={1} style={styles.medicineName}>{log.medicineName}</Text>
                   <Text style={styles.medicineDose}>
-                    {log.dose} · {new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' }).format(new Date(`${log.date}T12:00:00`))} at {formatReminderTime(log.time)}
+                    {log.dose} · {new Intl.DateTimeFormat(undefined, { timeZone, month: 'short', day: 'numeric' }).format(new Date(`${log.date}T12:00:00Z`))} at {formatReminderTime(log.time)}
                   </Text>
                 </View>
               </View>
@@ -1045,40 +1319,273 @@ function History({
 }
 
 function Settings({
+  name,
   email,
   notificationsEnabled,
-  onEnableNotifications,
+  timeZone,
+  appVersion,
+  onNotificationsChange,
+  onChangeTimeZone,
+  onShowHelp,
+  onOpenHelpPage,
   onSignOut,
 }: {
+  name: string;
   email: string;
   notificationsEnabled: boolean;
-  onEnableNotifications: () => void;
+  timeZone: TimeZoneId;
+  appVersion: string;
+  onNotificationsChange: (enabled: boolean) => void;
+  onChangeTimeZone: () => void;
+  onShowHelp: () => void;
+  onOpenHelpPage: () => void;
   onSignOut: () => void;
 }) {
   return (
     <View style={styles.page}>
       <Text style={styles.eyebrow}>PREFERENCES</Text>
       <Text style={styles.pageTitle}>Settings</Text>
-      <Text style={styles.subtitle}>Control how mednotify keeps you on track.</Text>
+      <Text style={styles.subtitle}>Personalize your reminders and account.</Text>
+      <View style={styles.profileCard}>
+        <View style={styles.profileAvatar}><Text style={styles.profileInitial}>{name.slice(0, 1).toUpperCase()}</Text></View>
+        <View style={styles.profileDetails}>
+          <Text style={styles.profileName}>{name}</Text>
+          <Text style={styles.profileEmail}>{email}</Text>
+        </View>
+        <Text style={styles.profileBadge}>ACCOUNT</Text>
+      </View>
       <View style={styles.settingsCard}>
-        <Text style={styles.sectionTitle}>Phone notifications</Text>
-        <Text style={styles.bodyText}>
-          {notificationsEnabled
-            ? 'Scheduled on this device, so medicine reminders can arrive while the app is closed.'
-            : 'Enable local phone notifications for your medicine schedule.'}
-        </Text>
-        <Pressable onPress={onEnableNotifications} style={styles.primaryButton}>
-          <Text style={styles.primaryButtonText}>{notificationsEnabled ? 'Refresh notifications' : 'Enable notifications'}</Text>
+        <View style={styles.settingRow}>
+          <View style={styles.settingCopy}>
+            <Text style={styles.sectionTitle}>Medicine reminders</Text>
+            <Text style={styles.bodyText}>
+              {notificationsEnabled
+                ? 'Daily phone alerts are active, even when the app is closed.'
+                : 'Pause or resume daily alerts without changing your medicine plan.'}
+            </Text>
+          </View>
+          <Switch
+            accessibilityLabel="Medicine reminders"
+            value={notificationsEnabled}
+            onValueChange={onNotificationsChange}
+            trackColor={{ false: '#d8e2dc', true: '#a8d1bd' }}
+            thumbColor={notificationsEnabled ? '#287f68' : '#f5f8f5'}
+          />
+        </View>
+      </View>
+      <View style={styles.settingsCard}>
+        <View style={styles.settingRow}>
+          <View style={styles.settingCopy}>
+            <Text style={styles.sectionTitle}>Timezone</Text>
+            <Text style={styles.bodyText}>{getTimeZoneInfo(timeZone).country} · {getTimeZoneInfo(timeZone).label}</Text>
+            <Text style={styles.settingsHint}>Reminder moments stay the same when you change timezones.</Text>
+          </View>
+          <Pressable accessibilityRole="button" onPress={onChangeTimeZone} style={styles.changeTimeZoneButton}>
+            <Text style={styles.settingActionText}>Change</Text>
+          </Pressable>
+        </View>
+      </View>
+      <View style={styles.settingsCard}>
+        <Text style={styles.sectionTitle}>Care and safety</Text>
+        <Text style={styles.bodyText}>MedNotify helps you keep track of your routine. It does not replace medical advice or your prescribed instructions.</Text>
+        <Pressable accessibilityRole="button" onPress={onShowHelp} style={styles.settingAction}>
+          <Text style={styles.settingActionText}>How reminders work</Text>
+          <Text style={styles.settingArrow}>›</Text>
+        </Pressable>
+        <Pressable accessibilityRole="button" onPress={onOpenHelpPage} style={styles.settingAction}>
+          <Text style={styles.settingActionText}>Open Help &amp; Safety</Text>
+          <Text style={styles.settingArrow}>›</Text>
         </Pressable>
       </View>
       <View style={styles.settingsCard}>
+        <View style={styles.settingRow}>
+          <View style={styles.settingCopy}>
+            <Text style={styles.sectionTitle}>App information</Text>
+            <Text style={styles.bodyText}>MedNotify · Version {appVersion}</Text>
+          </View>
+          <Text style={styles.aboutMark}>+</Text>
+        </View>
+      </View>
+      <View style={styles.settingsCard}>
         <Text style={styles.sectionTitle}>Account</Text>
-        <Text style={styles.bodyText}>{email}</Text>
+        <Text style={styles.bodyText}>Your medicine plan is linked to this account.</Text>
         <Pressable onPress={onSignOut} style={styles.secondaryButton}>
           <Text style={styles.secondaryButtonText}>Sign out</Text>
         </Pressable>
       </View>
     </View>
+  );
+}
+
+function HelpSafetyPage({
+  timeZone,
+  onBack,
+  onChangeTimeZone,
+  onShowHelp,
+}: {
+  timeZone: TimeZoneId;
+  onBack: () => void;
+  onChangeTimeZone: () => void;
+  onShowHelp: () => void;
+}) {
+  return (
+    <View style={styles.page}>
+      <Pressable accessibilityRole="button" onPress={onBack} style={styles.pageBackButton}>
+        <Text style={styles.settingActionText}>‹ Back to settings</Text>
+      </Pressable>
+      <Text style={styles.eyebrow}>HELP &amp; SAFETY</Text>
+      <Text style={styles.pageTitle}>Using MedNotify</Text>
+      <Text style={styles.subtitle}>A quick guide to reminders, timezones, and keeping your routine safe.</Text>
+      <View style={styles.helpSectionCard}>
+        <Text style={styles.sectionTitle}>Reminder timing</Text>
+        <Text style={styles.bodyText}>Times are stored in Philippines time (UTC+8). Your selected timezone converts the display while preserving the original moment.</Text>
+        <Text style={styles.bodyText}>For example, 9:00 AM in Manila is 5:00 AM in Dubai (UTC+4).</Text>
+        <Pressable accessibilityRole="button" onPress={onChangeTimeZone} style={styles.settingAction}>
+          <Text style={styles.settingActionText}>Change timezone · {getTimeZoneInfo(timeZone).country}</Text>
+          <Text style={styles.settingArrow}>›</Text>
+        </Pressable>
+      </View>
+      <View style={styles.helpSectionCard}>
+        <Text style={styles.sectionTitle}>Notifications</Text>
+        <Text style={styles.bodyText}>Phone reminders need notification permission. Android uses the phone’s system timezone for its daily alarms, so keep it aligned with your selected timezone.</Text>
+        <Pressable accessibilityRole="button" onPress={onShowHelp} style={styles.settingAction}>
+          <Text style={styles.settingActionText}>How reminders work</Text>
+          <Text style={styles.settingArrow}>›</Text>
+        </Pressable>
+      </View>
+      <View style={styles.helpSectionCard}>
+        <Text style={styles.sectionTitle}>Health and privacy</Text>
+        <Text style={styles.bodyText}>MedNotify is a personal tracking tool, not a medical device or substitute for professional advice. Follow your healthcare provider’s instructions.</Text>
+        <Text style={styles.bodyText}>Your medicine schedule is stored in your account. Avoid entering information you do not want stored there.</Text>
+      </View>
+    </View>
+  );
+}
+
+function ReminderHelpModal({
+  visible,
+  timeZone,
+  onClose,
+}: {
+  visible: boolean;
+  timeZone: TimeZoneId;
+  onClose: () => void;
+}) {
+  return (
+    <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
+      <View style={styles.modalBackdrop}>
+        <View style={styles.infoModal}>
+          <View style={styles.infoModalHeader}>
+            <View>
+              <Text style={styles.eyebrow}>REMINDER GUIDE</Text>
+              <Text style={styles.infoModalTitle}>How reminders work</Text>
+            </View>
+            <Pressable accessibilityRole="button" accessibilityLabel="Close help" onPress={onClose} style={styles.modalCloseButton}>
+              <Text style={styles.modalCloseText}>×</Text>
+            </Pressable>
+          </View>
+          <ScrollView style={styles.infoModalScroll} contentContainerStyle={styles.infoModalContent}>
+            <Text style={styles.bodyText}>Choose whether a medicine repeats daily when you add it. From Today, mark a dose taken or snooze it.</Text>
+            <View style={styles.helpCallout}>
+              <Text style={styles.helpCalloutTitle}>Timezone · {getTimeZoneInfo(timeZone).country}</Text>
+              <Text style={styles.bodyText}>Manila is UTC+8 and Dubai is UTC+4. A 9:00 AM Manila reminder converts to 5:00 AM Dubai so the reminder moment stays the same.</Text>
+            </View>
+            <Text style={styles.bodyText}>Phone reminders can arrive while MedNotify is closed when notifications are allowed. Android daily alarms follow your phone’s system timezone.</Text>
+            <Text style={styles.bodyText}>Reminders are for personal tracking only. Always follow your healthcare provider’s instructions.</Text>
+          </ScrollView>
+          <View style={styles.infoModalActions}>
+            <Pressable accessibilityRole="button" onPress={onClose} style={styles.primaryButton}>
+              <Text style={styles.primaryButtonText}>Got it</Text>
+            </Pressable>
+          </View>
+        </View>
+      </View>
+    </Modal>
+  );
+}
+
+function TimeZonePickerModal({
+  visible,
+  selectedTimeZone,
+  onClose,
+  onSelect,
+}: {
+  visible: boolean;
+  selectedTimeZone: TimeZoneId;
+  onClose: () => void;
+  onSelect: (timeZone: TimeZoneId) => void;
+}) {
+  return (
+    <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
+      <View style={styles.modalBackdrop}>
+        <View style={styles.infoModal}>
+          <View style={styles.infoModalHeader}>
+            <View>
+              <Text style={styles.eyebrow}>TIME PREFERENCE</Text>
+              <Text style={styles.infoModalTitle}>Choose your timezone</Text>
+            </View>
+            <Pressable accessibilityRole="button" accessibilityLabel="Close timezone selector" onPress={onClose} style={styles.modalCloseButton}>
+              <Text style={styles.modalCloseText}>×</Text>
+            </Pressable>
+          </View>
+          <View style={styles.timeZoneOptions}>
+            {supportedTimeZones.map((zone) => (
+              <Pressable
+                key={zone.id}
+                accessibilityRole="radio"
+                accessibilityState={{ checked: selectedTimeZone === zone.id }}
+                onPress={() => onSelect(zone.id)}
+                style={[styles.timeZoneOption, selectedTimeZone === zone.id && styles.selectedTimeZoneOption]}
+              >
+                <View style={styles.timeZoneOptionCopy}>
+                  <Text style={styles.timeZoneOptionTitle}>{zone.country}</Text>
+                  <Text style={styles.timeZoneOptionSubtitle}>{zone.label}</Text>
+                </View>
+                <Text style={styles.timeZoneCheck}>{selectedTimeZone === zone.id ? '✓' : ''}</Text>
+              </Pressable>
+            ))}
+          </View>
+          <Text style={styles.timeZoneNote}>Times convert to preserve the same moment. Dubai is four hours behind the Philippines.</Text>
+        </View>
+      </View>
+    </Modal>
+  );
+}
+
+function RemoveMedicineModal({
+  reminder,
+  onCancel,
+  onConfirm,
+}: {
+  reminder: Reminder | null;
+  onCancel: () => void;
+  onConfirm: () => void;
+}) {
+  return (
+    <Modal visible={reminder !== null} transparent animationType="fade" onRequestClose={onCancel}>
+      <View style={styles.modalBackdrop}>
+        <View style={styles.infoModal}>
+          <View style={styles.infoModalHeader}>
+            <View>
+              <Text style={styles.eyebrow}>MEDICINE PLAN</Text>
+              <Text style={styles.infoModalTitle}>Remove this medicine?</Text>
+            </View>
+            <Pressable accessibilityRole="button" accessibilityLabel="Close confirmation" onPress={onCancel} style={styles.modalCloseButton}>
+              <Text style={styles.modalCloseText}>×</Text>
+            </Pressable>
+          </View>
+          <Text style={styles.bodyText}>{reminder?.name} and its schedule will be removed from your plan.</Text>
+          <View style={styles.confirmActions}>
+            <Pressable accessibilityRole="button" onPress={onCancel} style={styles.cancelModalButton}>
+              <Text style={styles.secondaryButtonText}>Keep medicine</Text>
+            </Pressable>
+            <Pressable accessibilityRole="button" onPress={onConfirm} style={styles.dangerModalButton}>
+              <Text style={styles.dangerModalButtonText}>Remove</Text>
+            </Pressable>
+          </View>
+        </View>
+      </View>
+    </Modal>
   );
 }
 
@@ -1139,14 +1646,21 @@ function TabButton({
   onPress: () => void;
 }) {
   return (
-    <Pressable accessibilityRole="button" accessibilityState={{ selected: active }} onPress={onPress} style={styles.tabButton}>
-      <Text style={[styles.tabIcon, active && styles.activeTabText]}>{icon}</Text>
-      <Text style={[styles.tabLabel, active && styles.activeTabText]}>{label}</Text>
+    <Pressable
+      accessibilityRole="button"
+      accessibilityState={{ selected: active }}
+      onPress={onPress}
+      style={[styles.tabButton, active && styles.tabButtonActive]}
+    >
+      <View style={[styles.tabIconWrap, active && styles.activeTabIconWrap]}>
+        <Text style={[styles.tabIcon, active && styles.activeTabText]}>{icon}</Text>
+      </View>
+      <Text numberOfLines={1} style={[styles.tabLabel, active && styles.activeTabText]}>{label}</Text>
     </Pressable>
   );
 }
 
-async function syncDailyNotifications(reminders: Reminder[]): Promise<string[]> {
+async function syncDailyNotifications(reminders: Reminder[], timeZone: TimeZoneId): Promise<string[]> {
   const scheduled = await Notifications.getAllScheduledNotificationsAsync();
   const dailyReminders = scheduled.filter((notification) =>
     notification.content.data?.mednotifyKind === 'daily-dose'
@@ -1163,12 +1677,20 @@ async function syncDailyNotifications(reminders: Reminder[]): Promise<string[]> 
           sound: true,
           data: { mednotifyKind: 'daily-dose', reminderId: reminder.id },
         },
-        trigger: {
-          type: Notifications.SchedulableTriggerInputTypes.DAILY,
-          hour,
-          minute,
-          ...(Platform.OS === 'android' ? { channelId: ANDROID_CHANNEL } : {}),
-        },
+        trigger: Platform.OS === 'ios'
+          ? {
+              type: Notifications.SchedulableTriggerInputTypes.CALENDAR,
+              repeats: true,
+              hour,
+              minute,
+              timezone: timeZone,
+            }
+          : {
+              type: Notifications.SchedulableTriggerInputTypes.DAILY,
+              hour,
+              minute,
+              channelId: ANDROID_CHANNEL,
+            },
       });
       createdIdentifiers.push(identifier);
     } catch (error: unknown) {
@@ -1241,6 +1763,8 @@ const styles = StyleSheet.create({
   nextDose: { color: '#6e7d79', fontSize: 11, marginTop: 4 },
   sectionHeading: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 },
   sectionTitle: { color: '#263d36', fontSize: 15, fontWeight: '700' },
+  pageHeadingRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 8 },
+  pageHeadingCopy: { flex: 1 },
   bodyText: { color: '#788985', fontSize: 11, lineHeight: 16, marginTop: 3 },
   addButton: { minHeight: 40, borderRadius: 9, backgroundColor: '#287f68', paddingVertical: 8, paddingHorizontal: 12, justifyContent: 'center' },
   addButtonText: { color: '#fff', fontSize: 12, fontWeight: '700' },
@@ -1260,6 +1784,20 @@ const styles = StyleSheet.create({
   medicineStock: { color: '#60766f', fontSize: 10, fontWeight: '600', marginTop: 3 },
   lowStock: { color: '#b34343' },
   medicineTime: { color: '#536a63', fontSize: 10, fontWeight: '600', marginTop: 3 },
+  librarySummary: { flexDirection: 'row', alignItems: 'baseline', gap: 6, marginBottom: 10, paddingHorizontal: 2 },
+  librarySummaryNumber: { color: '#287f68', fontSize: 19, fontWeight: '700' },
+  librarySummaryText: { color: '#71817c', fontSize: 11 },
+  libraryCard: { marginBottom: 10, padding: 13, borderRadius: 14, borderWidth: 1, borderColor: '#e8eeea', backgroundColor: '#fff' },
+  libraryCardTop: { flexDirection: 'row', alignItems: 'center', gap: 9 },
+  libraryCardDetails: { flex: 1 },
+  libraryStatus: { overflow: 'hidden', borderRadius: 20, paddingHorizontal: 8, paddingVertical: 5, fontSize: 8, fontWeight: '700', letterSpacing: 0.6 },
+  libraryStatusActive: { backgroundColor: '#e3f2e9', color: '#287f68' },
+  libraryStatusPaused: { backgroundColor: '#f0f3f1', color: '#71817c' },
+  libraryDetails: { marginTop: 12, paddingTop: 10, borderTopWidth: 1, borderTopColor: '#edf1ee', gap: 4 },
+  libraryDetailLabel: { color: '#8a9993', fontSize: 8, fontWeight: '700', letterSpacing: 0.8, marginTop: 4 },
+  libraryDetailValue: { color: '#536a63', fontSize: 11, lineHeight: 16 },
+  libraryRemoveButton: { alignSelf: 'flex-start', minHeight: 34, justifyContent: 'center', marginTop: 5, paddingHorizontal: 2 },
+  libraryRemoveText: { color: '#a65b51', fontSize: 10, fontWeight: '700' },
   refillLink: { alignSelf: 'flex-start', minHeight: 30, justifyContent: 'center', marginTop: 2 },
   refillLinkText: { color: '#287f68', fontSize: 10, fontWeight: '700' },
   refillInline: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 5, marginTop: 4 },
@@ -1289,10 +1827,53 @@ const styles = StyleSheet.create({
   historyItem: { flexDirection: 'row', alignItems: 'center', paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: '#edf1ee' },
   historyCheck: { width: 27, height: 27, borderRadius: 14, color: '#287f68', backgroundColor: '#e3f2e9', textAlign: 'center', textAlignVertical: 'center', overflow: 'hidden', fontWeight: '700', marginRight: 8 },
   settingsCard: { backgroundColor: '#fff', borderWidth: 1, borderColor: '#e8eeea', borderRadius: 14, padding: 13, marginBottom: 10 },
+  profileCard: { flexDirection: 'row', alignItems: 'center', gap: 10, backgroundColor: '#e5f1e9', borderWidth: 1, borderColor: '#d8e9de', borderRadius: 14, padding: 14, marginBottom: 12 },
+  profileAvatar: { width: 42, height: 42, borderRadius: 21, alignItems: 'center', justifyContent: 'center', backgroundColor: '#287f68' },
+  profileInitial: { color: '#fff', fontSize: 17, fontWeight: '700' },
+  profileDetails: { flex: 1 },
+  profileName: { color: '#203b34', fontSize: 13, fontWeight: '700' },
+  profileEmail: { color: '#71817c', fontSize: 10, marginTop: 3 },
+  profileBadge: { color: '#287f68', fontSize: 8, fontWeight: '700', letterSpacing: 0.7 },
+  settingRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  settingCopy: { flex: 1 },
+  settingAction: { minHeight: 42, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 8, borderTopWidth: 1, borderTopColor: '#edf1ee' },
+  settingActionText: { color: '#287f68', fontSize: 11, fontWeight: '700' },
+  settingArrow: { color: '#82908b', fontSize: 23 },
+  settingsHint: { color: '#82908b', fontSize: 9, lineHeight: 14, marginTop: 5 },
+  changeTimeZoneButton: { minHeight: 36, justifyContent: 'center', paddingHorizontal: 10, borderWidth: 1, borderColor: '#dce6e1', borderRadius: 9 },
+  pageBackButton: { minHeight: 34, justifyContent: 'center', alignSelf: 'flex-start', marginBottom: 8 },
+  helpSectionCard: { backgroundColor: '#fff', borderWidth: 1, borderColor: '#e8eeea', borderRadius: 14, padding: 14, marginBottom: 10 },
+  modalBackdrop: { flex: 1, justifyContent: 'center', alignItems: 'center', padding: 20, backgroundColor: 'rgba(25, 45, 36, 0.42)' },
+  infoModal: { width: '100%', maxWidth: 500, maxHeight: '85%', overflow: 'hidden', borderRadius: 20, backgroundColor: '#fff', paddingTop: 19, paddingHorizontal: 18, paddingBottom: 15 },
+  infoModalHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12, paddingBottom: 13, borderBottomWidth: 1, borderBottomColor: '#e8eeea' },
+  infoModalTitle: { color: '#203b34', fontSize: 20, lineHeight: 26, fontWeight: '700' },
+  modalCloseButton: { width: 38, height: 38, alignItems: 'center', justifyContent: 'center', borderRadius: 19, backgroundColor: '#f0f4f1' },
+  modalCloseText: { color: '#6e7d79', fontSize: 23, lineHeight: 26 },
+  infoModalScroll: { flexShrink: 1, marginTop: 12 },
+  infoModalContent: { gap: 14, paddingBottom: 6 },
+  helpCallout: { gap: 6, padding: 12, borderWidth: 1, borderColor: '#d6e8dc', borderRadius: 11, backgroundColor: '#edf6f0' },
+  helpCalloutTitle: { color: '#1f5a45', fontSize: 12, fontWeight: '700' },
+  infoModalActions: { marginTop: 10, borderTopWidth: 1, borderTopColor: '#e8eeea', paddingTop: 12 },
+  timeZoneOptions: { gap: 10, marginTop: 16 },
+  timeZoneOption: { minHeight: 66, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12, paddingHorizontal: 13, borderWidth: 1, borderColor: '#e1e9e3', borderRadius: 11, backgroundColor: '#fff' },
+  selectedTimeZoneOption: { borderColor: '#9cc9ad', backgroundColor: '#f0f7f2' },
+  timeZoneOptionCopy: { flex: 1 },
+  timeZoneOptionTitle: { color: '#203b34', fontSize: 12, fontWeight: '700' },
+  timeZoneOptionSubtitle: { color: '#71817c', fontSize: 10, marginTop: 5 },
+  timeZoneCheck: { width: 23, height: 23, borderRadius: 12, backgroundColor: '#287f68', color: '#fff', textAlign: 'center', textAlignVertical: 'center', overflow: 'hidden', fontSize: 12, fontWeight: '700' },
+  timeZoneNote: { color: '#71817c', fontSize: 10, lineHeight: 15, marginTop: 14 },
+  confirmActions: { flexDirection: 'row', gap: 10, marginTop: 20, paddingTop: 13, borderTopWidth: 1, borderTopColor: '#e8eeea' },
+  cancelModalButton: { flex: 1, minHeight: 42, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: '#dce6e1', borderRadius: 10 },
+  dangerModalButton: { flex: 1, minHeight: 42, alignItems: 'center', justifyContent: 'center', borderRadius: 10, backgroundColor: '#b64e43' },
+  dangerModalButtonText: { color: '#fff', fontSize: 12, fontWeight: '700' },
+  aboutMark: { width: 34, height: 34, borderRadius: 11, backgroundColor: '#e7f3ed', color: '#287f68', textAlign: 'center', textAlignVertical: 'center', overflow: 'hidden', fontSize: 23, fontWeight: '500' },
   secondaryButton: { minHeight: 42, borderWidth: 1, borderColor: '#dce6e1', borderRadius: 10, alignItems: 'center', justifyContent: 'center', marginTop: 12 },
   secondaryButtonText: { color: '#536a63', fontSize: 12, fontWeight: '700' },
-  tabBar: { minHeight: 56, flexDirection: 'row', borderTopWidth: 1, borderTopColor: '#e5ece8', backgroundColor: '#fff', paddingHorizontal: 8 },
-  tabButton: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 3 },
+  tabBar: { minHeight: 66, flexDirection: 'row', alignItems: 'center', marginHorizontal: 12, marginBottom: 4, paddingHorizontal: 5, borderWidth: 1, borderColor: '#e5ece8', borderRadius: 22, backgroundColor: '#fff', shadowColor: '#24483a', shadowOpacity: 0.08, shadowRadius: 14, shadowOffset: { width: 0, height: 4 }, elevation: 3 },
+  tabButton: { flex: 1, minWidth: 0, minHeight: 54, alignItems: 'center', justifyContent: 'center', gap: 2, borderRadius: 16 },
+  tabButtonActive: { backgroundColor: '#edf6f0' },
+  tabIconWrap: { minWidth: 32, height: 27, alignItems: 'center', justifyContent: 'center', borderRadius: 14 },
+  activeTabIconWrap: { backgroundColor: '#d8eddf' },
   tabIcon: { color: '#82908b', fontSize: 16 },
   tabLabel: { color: '#82908b', fontSize: 9, fontWeight: '600' },
   activeTabText: { color: '#287f68' },

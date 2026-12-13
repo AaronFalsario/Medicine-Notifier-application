@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
 import type { User } from '@supabase/supabase-js';
 import './App.css';
 import Intro from './Intro';
@@ -7,6 +7,19 @@ import ResetPassword from './pass';
 import { medicineOptions } from './data/medicineOptions';
 import { getErrorMessage } from './errors';
 import { isSupabaseConfigured, supabase, type ReminderRow } from './supabase';
+import {
+  addDaysToDateKey,
+  convertClockTime,
+  dateAtTimeInTimeZone,
+  dateKeyInTimeZone,
+  DEFAULT_TIME_ZONE,
+  formatDateInTimeZone,
+  getTimeZoneInfo,
+  greetingForTimeZone,
+  isTimeZoneId,
+  supportedTimeZones,
+  type TimeZoneId,
+} from './timezones';
 
 type Reminder = {
   id: string;
@@ -25,12 +38,7 @@ type Reminder = {
   status: 'upcoming' | 'due' | 'taken';
 };
 
-const formatDate = () =>
-  new Intl.DateTimeFormat('en-US', { weekday: 'long', month: 'long', day: 'numeric' }).format(new Date());
-
-const localDateKey = (date = new Date()) => {
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
-};
+const localDateKey = (date = new Date(), timeZone: TimeZoneId = DEFAULT_TIME_ZONE) => dateKeyInTimeZone(date, timeZone);
 
 const to24HourTime = (hour: number, minute: number, period: string) => {
   const hour24 = (hour % 12) + (period === 'PM' ? 12 : 0);
@@ -44,16 +52,19 @@ const formatTimeLabel = (time: string) => {
   return `${String(hour).padStart(2, '0')}:${String(minutes).padStart(2, '0')} ${period}`;
 };
 
-const nextOccurrenceForTime = (time: string, now = new Date()) => {
-  const [hours, minutes] = time.split(':').map(Number);
-  const next = new Date(now);
-  next.setHours(hours, minutes, 0, 0);
-  if (next.getTime() <= now.getTime()) next.setDate(next.getDate() + 1);
+const nextOccurrenceForTime = (time: string, timeZone: TimeZoneId, now = new Date()) => {
+  const today = localDateKey(now, timeZone);
+  let next = dateAtTimeInTimeZone(today, time, timeZone);
+  if (next.getTime() <= now.getTime()) {
+    next = dateAtTimeInTimeZone(addDaysToDateKey(today, 1), time, timeZone);
+  }
   return next;
 };
 
-const mapReminder = (row: ReminderRow): Reminder => {
-  const [hoursText, minutesText] = row.reminder_time.split(':');
+const mapReminder = (row: ReminderRow, timeZone: TimeZoneId): Reminder => {
+  const canonicalTime = row.reminder_time.slice(0, 5);
+  const displayTime = convertClockTime(canonicalTime, DEFAULT_TIME_ZONE, timeZone);
+  const [hoursText, minutesText] = displayTime.split(':');
   const hours = Number(hoursText);
   const minutes = Number(minutesText);
   if (!Number.isInteger(hours) || hours < 0 || hours > 23 || !Number.isInteger(minutes) || minutes < 0 || minutes > 59) {
@@ -62,11 +73,10 @@ const mapReminder = (row: ReminderRow): Reminder => {
   const period = hours >= 12 ? 'PM' : 'AM';
   const displayHour = hours % 12 || 12;
   const now = new Date();
-  const today = localDateKey(now);
-  const scheduledAt = new Date(now);
-  scheduledAt.setHours(hours, minutes, 0, 0);
+  const today = localDateKey(now, timeZone);
+  const scheduledAt = dateAtTimeInTimeZone(today, displayTime, timeZone);
   const createdAt = new Date(row.created_at);
-  const addedAfterTodayReminderTime = localDateKey(createdAt) === today
+  const addedAfterTodayReminderTime = localDateKey(createdAt, timeZone) === today
     && scheduledAt.getTime() <= createdAt.getTime();
 
   return {
@@ -93,6 +103,10 @@ function App() {
   const [isBooting, setIsBooting] = useState(isSupabaseConfigured);
   const [isAuthReady, setIsAuthReady] = useState(!isSupabaseConfigured);
   const [hasSeenIntro, setHasSeenIntro] = useState(() => localStorage.getItem('mednotify-intro-seen') === 'true');
+  const [selectedTimeZone, setSelectedTimeZone] = useState<TimeZoneId>(() => {
+    const savedTimeZone = localStorage.getItem('mednotify-time-zone');
+    return isTimeZoneId(savedTimeZone) ? savedTimeZone : DEFAULT_TIME_ZONE;
+  });
   const [currentUser, setCurrentUser] = useState<User | null>(null);
   const [authView, setAuthView] = useState<'login' | 'reset' | 'update-password'>('login');
   const [scheduleState, setScheduleState] = useState<{
@@ -112,12 +126,17 @@ function App() {
   const [addError, setAddError] = useState('');
   const [isSavingReminder, setIsSavingReminder] = useState(false);
   const [activeTab, setActiveTab] = useState('Today');
-  const [activeSection, setActiveSection] = useState<'overview' | 'history' | 'settings'>('overview');
+  const [activeSection, setActiveSection] = useState<'overview' | 'medicines' | 'history' | 'settings' | 'help'>('overview');
+  const [libraryQuery, setLibraryQuery] = useState('');
+  const [isHelpModalOpen, setIsHelpModalOpen] = useState(false);
+  const [isTimeZoneModalOpen, setIsTimeZoneModalOpen] = useState(false);
+  const [pendingRemoval, setPendingRemoval] = useState<Reminder | null>(null);
   const [notificationsEnabled, setNotificationsEnabled] = useState(() => localStorage.getItem('mednotify-notifications') === 'true');
   const [isHeaderScrolling, setIsHeaderScrolling] = useState(false);
+  const [clockNow, setClockNow] = useState(() => new Date());
   const [reminderTime, setReminderTime] = useState('09:00');
   const [repeatDaily, setRepeatDaily] = useState(true);
-  const [localToday, setLocalToday] = useState(localDateKey);
+  const [localToday, setLocalToday] = useState(() => localDateKey(new Date(), selectedTimeZone));
   const [notice, setNotice] = useState('');
 
   const reminders = useMemo(
@@ -135,6 +154,18 @@ function App() {
     : '';
   const isLoadingReminders = currentUser !== null && scheduleState?.userId !== currentUser.id;
 
+  const applyAccountTimeZone = useCallback((accountUser: User | null) => {
+    const savedTimeZone = accountUser?.user_metadata.mednotify_time_zone;
+    if (typeof savedTimeZone !== 'string' || !isTimeZoneId(savedTimeZone)) return;
+    setSelectedTimeZone(savedTimeZone);
+    setLocalToday(localDateKey(new Date(), savedTimeZone));
+    try {
+      localStorage.setItem('mednotify-time-zone', savedTimeZone);
+    } catch (error: unknown) {
+      setNotice(`Your timezone loaded from your account but could not be cached in this browser: ${getErrorMessage(error)}`);
+    }
+  }, []);
+
   useEffect(() => {
     if (!supabase) return;
 
@@ -142,6 +173,7 @@ function App() {
     const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
       if (!active) return;
       setCurrentUser(session?.user ?? null);
+      applyAccountTimeZone(session?.user ?? null);
       if (event === 'PASSWORD_RECOVERY') setAuthView('update-password');
       if (event === 'SIGNED_OUT') {
         setAuthView('login');
@@ -153,6 +185,7 @@ function App() {
       if (!active) return;
       if (error) setNotice(`Could not restore your sign-in: ${error.message}`);
       setCurrentUser(data.session?.user ?? null);
+      applyAccountTimeZone(data.session?.user ?? null);
       setIsAuthReady(true);
     }).catch((error: unknown) => {
       if (!active) return;
@@ -164,7 +197,7 @@ function App() {
       active = false;
       subscription.unsubscribe();
     };
-  }, []);
+  }, [applyAccountTimeZone]);
 
   useEffect(() => {
     if (!isAuthReady || !supabase) return;
@@ -187,12 +220,18 @@ function App() {
   }, []);
 
   useEffect(() => {
-    const timer = window.setInterval(() => {
-      const today = localDateKey();
+    const updateClock = () => {
+      const now = new Date();
+      setClockNow(now);
+      const today = localDateKey(now, selectedTimeZone);
       setLocalToday((current) => current === today ? current : today);
-    }, 60_000);
+    };
+    updateClock();
+    const timer = window.setInterval(() => {
+      updateClock();
+    }, 30_000);
     return () => window.clearInterval(timer);
-  }, []);
+  }, [selectedTimeZone]);
 
   useEffect(() => {
     if (!currentUser || !supabase) return;
@@ -209,7 +248,7 @@ function App() {
         if (active) {
           setScheduleState({
             userId: currentUser.id,
-            reminders: data.map(mapReminder),
+            reminders: data.map((row) => mapReminder(row, selectedTimeZone)),
             error: '',
           });
         }
@@ -224,19 +263,19 @@ function App() {
     return () => {
       active = false;
     };
-  }, [currentUser]);
+  }, [currentUser, selectedTimeZone]);
 
   useEffect(() => {
     if (!notificationsEnabled) return;
     const checkReminders = () => {
       const now = new Date();
-      reminders.filter((reminder) => reminder.repeatDaily && reminder.lastTakenOn !== localDateKey(now)).forEach((reminder) => {
+      reminders.filter((reminder) => reminder.repeatDaily && reminder.lastTakenOn !== localDateKey(now, selectedTimeZone)).forEach((reminder) => {
         const [rawHour, minute] = reminder.time.split(':').map(Number);
         const hour = reminder.period === 'PM' && rawHour !== 12 ? rawHour + 12 : reminder.period === 'AM' && rawHour === 12 ? 0 : rawHour;
-        const reminderTime = new Date();
-        reminderTime.setHours(hour, minute, 0, 0);
+        const today = localDateKey(now, selectedTimeZone);
+        const reminderTime = dateAtTimeInTimeZone(today, `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`, selectedTimeZone);
         const minutesUntil = Math.round((reminderTime.getTime() - now.getTime()) / 60000);
-        const notificationKey = `mednotify-notified-${reminder.id}-${localDateKey(now)}`;
+        const notificationKey = `mednotify-notified-${reminder.id}-${today}`;
         if (minutesUntil >= 0 && minutesUntil <= 10 && !localStorage.getItem(notificationKey)) {
           localStorage.setItem(notificationKey, 'true');
           const message = `${reminder.name} · ${reminder.dose} is due at ${reminder.time} ${reminder.period}.`;
@@ -248,7 +287,7 @@ function App() {
     checkReminders();
     const timer = window.setInterval(checkReminders, 30000);
     return () => window.clearInterval(timer);
-  }, [notificationsEnabled, reminders]);
+  }, [notificationsEnabled, reminders, selectedTimeZone]);
 
   const takenCount = reminders.filter((r) => r.status === 'taken').length;
   const nextReminder = reminders.find((r) => r.status !== 'taken');
@@ -262,8 +301,8 @@ function App() {
   const hour24 = Number(hourText);
   const selectedHour = hour24 % 12 || 12;
   const selectedPeriod = hour24 >= 12 ? 'PM' : 'AM';
-  const nextOccurrence = nextOccurrenceForTime(reminderTime);
-  const nextReminderLabel = `${localDateKey(nextOccurrence) === localDateKey() ? 'Today' : 'Tomorrow'} at ${formatTimeLabel(reminderTime)}`;
+  const nextOccurrence = nextOccurrenceForTime(reminderTime, selectedTimeZone);
+  const nextReminderLabel = `${localDateKey(nextOccurrence, selectedTimeZone) === localDateKey(new Date(), selectedTimeZone) ? 'Today' : 'Tomorrow'} at ${formatTimeLabel(reminderTime)}`;
 
   const openAddModal = () => {
     setMedicineSearch('');
@@ -285,7 +324,7 @@ function App() {
     try {
       const { error } = await supabase
         .from('medication_reminders')
-        .update({ last_taken_on: status === 'taken' ? localDateKey() : null })
+        .update({ last_taken_on: status === 'taken' ? localDateKey(new Date(), selectedTimeZone) : null })
         .eq('id', id)
         .eq('user_id', currentUser.id)
         .select('id')
@@ -300,7 +339,7 @@ function App() {
       ? {
           ...current,
           reminders: current.reminders.map((reminder) => (reminder.id === id
-            ? { ...reminder, status, lastTakenOn: status === 'taken' ? localDateKey() : null }
+            ? { ...reminder, status, lastTakenOn: status === 'taken' ? localDateKey(new Date(), selectedTimeZone) : null }
             : reminder)),
         }
       : current);
@@ -328,6 +367,13 @@ function App() {
       : current);
     setNotice('Medicine removed from your schedule.');
     window.setTimeout(() => setNotice(''), 2600);
+  };
+
+  const confirmPendingRemoval = async () => {
+    if (!pendingRemoval) return;
+    const { id } = pendingRemoval;
+    setPendingRemoval(null);
+    await removeReminder(id);
   };
 
   const addReminder = async (event: FormEvent<HTMLFormElement>) => {
@@ -367,7 +413,7 @@ function App() {
           user_id: currentUser.id,
           name: String(form.get('name')).trim(),
           dose: String(form.get('dose')).trim(),
-          reminder_time: `${time}:00`,
+          reminder_time: `${convertClockTime(time, selectedTimeZone, DEFAULT_TIME_ZONE)}:00`,
           repeat_daily: repeatDaily,
           instructions: medicineInstructions.trim() || null,
           stock_remaining: remaining,
@@ -379,7 +425,7 @@ function App() {
         .single();
       if (error) throw error;
 
-      const savedReminder = mapReminder(data);
+      const savedReminder = mapReminder(data, selectedTimeZone);
       setScheduleState((current) => ({
         userId: currentUser.id,
         reminders: current?.userId === currentUser.id
@@ -471,7 +517,62 @@ function App() {
     }
   };
 
-  const showHelp = () => setNotice('Choose “Yes” for a daily intake to repeat its reminder every day. If today’s selected time has passed, the next reminder is tomorrow. Browser reminders require this tab to stay open.');
+  const disableNotifications = () => {
+    localStorage.removeItem('mednotify-notifications');
+    setNotificationsEnabled(false);
+    setNotice('Notifications are paused. Your medicine schedule is unchanged.');
+  };
+
+  const updateNotificationPreference = (enabled: boolean) => {
+    if (enabled) {
+      void enableNotifications().catch((error: unknown) => setNotice(`Could not enable notifications: ${getErrorMessage(error)}`));
+    }
+    else disableNotifications();
+  };
+
+  const showHelp = () => setIsHelpModalOpen(true);
+  const chooseTimeZone = (timeZone: TimeZoneId) => {
+    try {
+      localStorage.setItem('mednotify-time-zone', timeZone);
+    } catch (error: unknown) {
+      setNotice(`Could not save your timezone preference: ${getErrorMessage(error)}`);
+      return;
+    }
+    const previousTimeZone = selectedTimeZone;
+    setScheduleState((current) => current && current.userId === currentUser?.id
+      ? {
+          ...current,
+          reminders: current.reminders.map((reminder) => {
+            const clockTime = to24HourTime(Number(reminder.time.split(':')[0]), Number(reminder.time.split(':')[1]), reminder.period);
+            const converted = convertClockTime(clockTime, previousTimeZone, timeZone);
+            const [hour, minute] = converted.split(':').map(Number);
+            return {
+              ...reminder,
+              time: `${String(hour % 12 || 12).padStart(2, '0')}:${String(minute).padStart(2, '0')}`,
+              period: hour >= 12 ? 'PM' : 'AM',
+            };
+          }),
+        }
+      : current);
+    setSelectedTimeZone(timeZone);
+    setLocalToday(localDateKey(clockNow, timeZone));
+    setIsTimeZoneModalOpen(false);
+    void (async () => {
+      if (!supabase || !currentUser) {
+        setNotice(`Timezone changed to ${getTimeZoneInfo(timeZone).country} on this browser. Existing reminder instants are preserved.`);
+        return;
+      }
+      try {
+        const { error } = await supabase.auth.updateUser({
+          data: { ...currentUser.user_metadata, mednotify_time_zone: timeZone },
+        });
+        if (error) throw error;
+        setNotice(`Timezone changed to ${getTimeZoneInfo(timeZone).country}. Existing reminder instants are preserved and synced to your account.`);
+      } catch (error: unknown) {
+        setNotice(`Timezone changed on this browser, but could not sync to your account: ${getErrorMessage(error)}`);
+      }
+    })();
+  };
   const metadataName = currentUser?.user_metadata.full_name;
   const displayName = typeof metadataName === 'string' && metadataName.trim()
     ? metadataName.trim()
@@ -519,12 +620,15 @@ function App() {
         <nav>
           <p className="nav-label">Workspace</p>
           <button className={`nav-item ${activeSection === 'overview' ? 'active' : ''}`} onClick={() => setActiveSection('overview')}>
-            <span>▦</span> Overview
+            <span>⌂</span> Today
+          </button>
+          <button className={`nav-item ${activeSection === 'medicines' ? 'active' : ''}`} onClick={() => setActiveSection('medicines')}>
+            <span>✚</span> Medicines
           </button>
           <button className={`nav-item ${activeSection === 'history' ? 'active' : ''}`} onClick={() => setActiveSection('history')}>
             <span>◷</span> History
           </button>
-          <button className={`nav-item ${activeSection === 'settings' ? 'active' : ''}`} onClick={() => setActiveSection('settings')}>
+          <button className={`nav-item ${activeSection === 'settings' || activeSection === 'help' ? 'active' : ''}`} onClick={() => setActiveSection('settings')}>
             <span>⚙</span> Settings
           </button>
         </nav>
@@ -545,20 +649,126 @@ function App() {
             <span>med<span>notify</span></span>
           </div>
           <div className="top-actions">
-            <button className="icon-button" aria-label="Enable notifications" onClick={enableNotifications}>
+            <button className="icon-button" aria-label="Enable notifications" onClick={() => {
+              void enableNotifications().catch((error: unknown) => setNotice(`Could not enable notifications: ${getErrorMessage(error)}`));
+            }}>
               ♧<i />
             </button>
             <button className="help-button" onClick={showHelp} aria-label="Help">?</button>
           </div>
         </header>
         <section className="content-wrap">
-          {activeSection === 'settings' && <div className="settings-view"><p className="eyebrow">Preferences</p><h1>Settings</h1><p className="subheading">Control how mednotify keeps you on track.</p><div className="settings-card"><div><h2>Browser notifications</h2><p>{notificationsEnabled ? 'Enabled. Keep this tab open to receive reminders up to 10 minutes before each daily dose.' : 'Enable browser notifications to receive dose reminders while this tab is open.'}</p></div><button className="primary-button" onClick={enableNotifications}>{notificationsEnabled ? 'Notifications enabled' : 'Enable notifications'}</button></div><div className="settings-card"><div><h2>Supabase account</h2><p>{currentUser.email}</p></div><button className="secondary-button" onClick={() => { void signOut(); }}>Sign out</button></div></div>}
+          {activeSection === 'settings' && <div className="settings-view">
+            <p className="eyebrow">Preferences</p>
+            <h1>Settings</h1>
+            <p className="subheading">Personalize your reminders and account.</p>
+            <div className="profile-card">
+              <span className="profile-avatar">{displayName.slice(0, 1).toUpperCase()}</span>
+              <div><strong>{displayName}</strong><small>{currentUser.email}</small></div>
+              <span className="profile-badge">ACCOUNT</span>
+            </div>
+            <div className="settings-card settings-toggle-card">
+              <div>
+                <h2>Medicine reminders</h2>
+                <p>{notificationsEnabled ? 'Enabled. Keep this tab open to receive reminders up to 10 minutes before a dose.' : 'Pause or resume browser alerts without changing your medicine schedule.'}</p>
+                <small className="permission-note">
+                  {!('Notification' in window) ? 'This browser does not support notifications.' : `Browser permission: ${Notification.permission}.`}
+                </small>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={notificationsEnabled}
+                aria-label="Medicine reminders"
+                className={`preference-switch${notificationsEnabled ? ' enabled' : ''}`}
+                onClick={() => updateNotificationPreference(!notificationsEnabled)}
+              >
+                <span />
+              </button>
+            </div>
+            <div className="settings-card settings-toggle-card">
+              <div>
+                <h2>Timezone</h2>
+                <p>{getTimeZoneInfo(selectedTimeZone).country} · {getTimeZoneInfo(selectedTimeZone).label}</p>
+                <small className="permission-note">Existing reminder moments stay the same when you change timezones.</small>
+              </div>
+              <button className="secondary-button" onClick={() => setIsTimeZoneModalOpen(true)}>Change</button>
+            </div>
+            <div className="settings-card settings-stacked-card">
+              <div className="settings-symbol">i</div>
+              <div>
+                <h2>Care and safety</h2>
+                <p>MedNotify helps you keep track of your routine. It does not replace medical advice or your prescribed instructions.</p>
+                <button className="settings-link" onClick={showHelp}>How reminders work <span>›</span></button>
+                <button className="settings-link" onClick={() => setActiveSection('help')}>Open Help &amp; Safety <span>›</span></button>
+              </div>
+            </div>
+            <div className="settings-card settings-toggle-card">
+              <div><h2>App information</h2><p>MedNotify · Browser preview</p></div>
+              <span className="settings-symbol">+</span>
+            </div>
+            <div className="settings-card settings-toggle-card">
+              <div><h2>Account</h2><p>Your medicine plan is linked to {currentUser.email}.</p></div>
+              <button className="secondary-button" onClick={() => { void signOut(); }}>Sign out</button>
+            </div>
+          </div>}
+          {activeSection === 'medicines' && <div className="medicines-view">
+            <p className="eyebrow">Your care plan</p>
+            <div className="library-heading">
+              <div><h1>My medicines</h1><p className="subheading">Review doses, instructions, and supply in one place.</p></div>
+              <button className="primary-button" onClick={openAddModal}><b>+</b> Add medicine</button>
+            </div>
+            <div className="library-summary"><strong>{reminders.length}</strong><span>{reminders.length === 1 ? 'medicine in your plan' : 'medicines in your plan'}</span></div>
+            {reminders.length > 0 && <input className="library-search" type="search" value={libraryQuery} onChange={(event) => setLibraryQuery(event.target.value)} placeholder="Search medicines or instructions" aria-label="Search your medicines" />}
+            {isLoadingReminders ? <div className="empty-state"><div className="empty-icon">◷</div><h3>Loading your plan</h3><p>Syncing your medicines from Supabase.</p></div>
+              : scheduleError ? <div className="empty-state"><div className="empty-icon">!</div><h3>Could not load your plan</h3><p>{scheduleError}</p></div>
+                : reminders.filter((reminder) => `${reminder.name} ${reminder.dose} ${reminder.instructions ?? ''}`.toLowerCase().includes(libraryQuery.trim().toLowerCase())).length
+                  ? <div className="library-grid">{reminders.filter((reminder) => `${reminder.name} ${reminder.dose} ${reminder.instructions ?? ''}`.toLowerCase().includes(libraryQuery.trim().toLowerCase())).map((reminder) => (
+                    <article className="library-card" key={reminder.id}>
+                      <div className="library-card-heading">
+                        <div className={`medicine-icon ${reminder.color}`}>✚</div>
+                        <div><h2>{reminder.name}</h2><p>{reminder.dose}</p></div>
+                        <span className={`library-badge${reminder.repeatDaily ? '' : ' paused'}`}>{reminder.repeatDaily ? 'DAILY' : 'REPEAT OFF'}</span>
+                      </div>
+                      <dl>
+                        <div><dt>Reminder</dt><dd>{reminder.time} {reminder.period}</dd></div>
+                        {reminder.instructions && <div><dt>Instructions</dt><dd>{reminder.instructions}</dd></div>}
+                        {reminder.stockRemaining !== null && <div><dt>Supply</dt><dd className={reminder.stockRemaining <= reminder.lowStockThreshold ? 'low-stock-note' : ''}>{reminder.stockRemaining} {reminder.stockUnit} remaining</dd></div>}
+                      </dl>
+                      <button className="library-remove" onClick={() => setPendingRemoval(reminder)}>Remove medicine</button>
+                    </article>
+                  ))}</div>
+                  : <div className="empty-state"><div className="empty-icon">{libraryQuery ? '⌕' : '+'}</div><h3>{libraryQuery ? 'No matching medicines' : 'Your medicine plan is empty'}</h3><p>{libraryQuery ? 'Try another name or instruction.' : 'Add a medicine to build your personal care plan.'}</p>{!libraryQuery && <button className="primary-button" onClick={openAddModal}><b>+</b> Add your first medicine</button>}</div>}
+            <p className="safety-note">Keep this list up to date with the instructions from your healthcare provider.</p>
+          </div>}
           {activeSection === 'history' && <div className="history-view"><p className="eyebrow">Your routine</p><h1>Medicine history</h1><p className="subheading">A quick look at your current dose records.</p><div className="history-card">{reminders.filter((reminder) => reminder.status === 'taken').length > 0 ? reminders.filter((reminder) => reminder.status === 'taken').map((reminder) => <div className="history-item" key={reminder.id}><span className="success-icon">✓</span><div><strong>{reminder.name}</strong><small>{reminder.dose} · Taken today at {reminder.time} {reminder.period}</small></div></div>) : <div className="empty-state"><div className="empty-icon">◷</div><h3>No doses recorded yet</h3><p>Mark a scheduled medicine as taken and it will appear here.</p></div>}</div></div>}
+          {activeSection === 'help' && <div className="help-view">
+            <button className="page-back-button" onClick={() => setActiveSection('settings')}>‹ Back to settings</button>
+            <p className="eyebrow">HELP &amp; SAFETY</p>
+            <h1>Using MedNotify</h1>
+            <p className="subheading">A quick guide to reminders, timezones, and keeping your routine safe.</p>
+            <article className="help-section-card">
+              <h2>Reminder timing</h2>
+              <p>Reminder times are stored in Philippines time (UTC+8). Choosing another timezone converts the displayed time while preserving the original moment.</p>
+              <p>For example, 9:00 AM in Manila is 5:00 AM in Dubai (UTC+4). Daily alerts follow that converted time in your selected timezone.</p>
+              <button className="settings-link" onClick={() => setIsTimeZoneModalOpen(true)}>Change timezone <span>›</span></button>
+            </article>
+            <article className="help-section-card">
+              <h2>Notifications</h2>
+              <p>Browser reminders need this tab to stay open and browser notifications to be allowed. Phone reminders can arrive while the native app is closed, subject to your device’s notification permissions and power settings.</p>
+              <button className="settings-link" onClick={showHelp}>Read the reminder guide <span>›</span></button>
+            </article>
+            <article className="help-section-card">
+              <h2>Health and privacy</h2>
+              <p>MedNotify is a personal tracking tool, not a medical device or substitute for professional advice. Follow your healthcare provider’s instructions.</p>
+              <p>Your medicines are stored in your account. Do not enter information you do not want stored there.</p>
+            </article>
+          </div>}
           {activeSection === 'overview' && <>
           <div className="page-heading">
             <div>
-              <p className="eyebrow">{formatDate()}</p>
-              <h1>Good morning, {displayName.split(' ')[0]}</h1>
+              <p className="eyebrow">{formatDateInTimeZone(clockNow, selectedTimeZone)}</p>
+              <h1>{greetingForTimeZone(clockNow, selectedTimeZone)}, {displayName.split(' ')[0]}</h1>
               <p className="subheading">Stay on track, one dose at a time.</p>
             </div>
             <button className="primary-button" onClick={openAddModal}>
@@ -651,7 +861,7 @@ function App() {
                     Undo
                   </button>
                 )}
-                <button className="delete-button" aria-label={`Remove ${reminder.name}`} onClick={() => removeReminder(reminder.id)}>×</button>
+                <button className="delete-button" aria-label={`Remove ${reminder.name}`} onClick={() => setPendingRemoval(reminder)}>×</button>
               </article>
             ))}
           </div>
@@ -669,6 +879,49 @@ function App() {
           {notice}
         </div>
       )}
+
+      {isHelpModalOpen && <div className="modal-backdrop help-backdrop" onClick={() => setIsHelpModalOpen(false)}>
+        <section className="modal help-modal" role="dialog" aria-modal="true" aria-labelledby="reminder-help-title" onClick={(event) => event.stopPropagation()}>
+          <div className="modal-heading">
+            <div><p className="eyebrow">REMINDER GUIDE</p><h2 id="reminder-help-title">How reminders work</h2></div>
+            <button type="button" className="close-button" onClick={() => setIsHelpModalOpen(false)} aria-label="Close help">×</button>
+          </div>
+          <div className="help-modal-content">
+            <p>Choose whether each medicine repeats daily when you add it. You can mark a dose taken or snooze it from Today.</p>
+            <div className="help-callout"><strong>Timezone: {getTimeZoneInfo(selectedTimeZone).country}</strong><span>Manila is UTC+8 and Dubai is UTC+4. A 9:00 AM Manila reminder converts to 5:00 AM Dubai so the reminder moment stays the same.</span></div>
+            <p>Browser reminders work while this tab is open. Native phone reminders can arrive while MedNotify is closed when notification permission is enabled.</p>
+            <p>Reminders are for personal tracking only. Always follow your healthcare provider’s instructions.</p>
+          </div>
+          <div className="help-modal-actions"><button className="primary-button" onClick={() => setIsHelpModalOpen(false)}>Got it</button></div>
+        </section>
+      </div>}
+      {isTimeZoneModalOpen && <div className="modal-backdrop help-backdrop" onClick={() => setIsTimeZoneModalOpen(false)}>
+        <section className="modal timezone-modal" role="dialog" aria-modal="true" aria-labelledby="timezone-title" onClick={(event) => event.stopPropagation()}>
+          <div className="modal-heading">
+            <div><p className="eyebrow">TIME PREFERENCE</p><h2 id="timezone-title">Choose your timezone</h2></div>
+            <button type="button" className="close-button" onClick={() => setIsTimeZoneModalOpen(false)} aria-label="Close timezone selector">×</button>
+          </div>
+          <div className="timezone-options">
+            {supportedTimeZones.map((zone) => <button key={zone.id} className={`timezone-option${selectedTimeZone === zone.id ? ' selected' : ''}`} onClick={() => chooseTimeZone(zone.id)}>
+              <span><strong>{zone.country}</strong><small>{zone.label}</small></span><i>{selectedTimeZone === zone.id ? '✓' : ''}</i>
+            </button>)}
+          </div>
+          <p className="timezone-note">Reminder times are converted to preserve the same moment. Dubai is four hours behind the Philippines.</p>
+        </section>
+      </div>}
+      {pendingRemoval && <div className="modal-backdrop help-backdrop" onClick={() => setPendingRemoval(null)}>
+        <section className="modal timezone-modal" role="alertdialog" aria-modal="true" aria-labelledby="remove-title" onClick={(event) => event.stopPropagation()}>
+          <div className="modal-heading">
+            <div><p className="eyebrow">MEDICINE PLAN</p><h2 id="remove-title">Remove this medicine?</h2></div>
+            <button type="button" className="close-button" onClick={() => setPendingRemoval(null)} aria-label="Close confirmation">×</button>
+          </div>
+          <div className="help-modal-content"><p>{pendingRemoval.name} and its schedule will be removed from your plan.</p></div>
+          <div className="help-modal-actions">
+            <button className="secondary-button" onClick={() => setPendingRemoval(null)}>Keep medicine</button>
+            <button className="danger-button" onClick={() => void confirmPendingRemoval()}>Remove</button>
+          </div>
+        </section>
+      </div>}
 
       {isAdding && (
         <div className="modal-backdrop" onClick={() => setIsAdding(false)}>
@@ -796,7 +1049,7 @@ function App() {
                 />
               </div>
               <div className="time-field">
-                <span className="time-field-label">Reminder time</span>
+                <span className="time-field-label">Reminder time · {getTimeZoneInfo(selectedTimeZone).country}</span>
                 <div className="time-picker-control" role="group" aria-label="Choose reminder time">
                   <select
                     aria-label="Hour"
@@ -830,7 +1083,7 @@ function App() {
                 </div>
                 <p className="time-preview" aria-live="polite">
                   {repeatDaily
-                    ? `Next reminder: ${nextReminderLabel}. Repeats every day.`
+                    ? `Next reminder: ${nextReminderLabel} (${getTimeZoneInfo(selectedTimeZone).country} time). Repeats every day.`
                     : 'Daily repetition is off; no recurring phone notification will be scheduled.'}
                 </p>
               </div>
