@@ -657,37 +657,41 @@ h1 {
     z-index: 100;
     display: grid;
     place-items: center;
-    padding: 20px;
+    padding: 24px;
     background: rgba(32, 48, 45, 0.35);
     backdrop-filter: blur(4px);
 }
 
 .modal {
-    width: min(100%, 390px);
-    max-height: calc(100vh - 40px);
-    padding: 27px;
-    border-radius: 12px;
+    display: flex;
+    width: min(100%, 520px);
+    max-height: calc(100dvh - 48px);
+    flex-direction: column;
+    overflow: hidden;
+    border-radius: 20px;
     background: white;
     box-shadow: 0 25px 60px rgba(20, 44, 33, 0.2);
-    overflow-y: auto;
-    overscroll-behavior: contain;
+    overscroll-behavior: none;
 }
 
 .modal-heading {
     display: flex;
+    flex: 0 0 auto;
+    align-items: center;
     justify-content: space-between;
-    margin-bottom: 24px;
+    padding: 22px 24px 16px;
+    border-bottom: 1px solid var(--line);
 }
 
 .modal h2 {
     color: var(--ink);
-    font-size: 23px;
+    font-size: 24px;
     letter-spacing: -0.7px;
 }
 
 .close-button {
-    width: 28px;
-    height: 28px;
+    width: 40px;
+    height: 40px;
     border-radius: 50%;
     background: #f0f4f1;
     color: #75857d;
@@ -695,27 +699,44 @@ h1 {
     line-height: 1;
 }
 
+.modal-body {
+    min-height: 0;
+    flex: 1 1 auto;
+    overflow-y: auto;
+    padding: 0 24px 16px;
+    overscroll-behavior: contain;
+}
+
 .modal label {
     display: block;
-    margin-top: 15px;
+    margin-top: 14px;
     color: #53665d;
-    font-size: 11px;
+    font-size: 12px;
     font-weight: 700;
 }
 
-.modal input {
+.modal input:not([type='checkbox']),
+.modal textarea {
     width: 100%;
-    height: 40px;
+    min-height: 44px;
     margin-top: 7px;
-    padding: 0 11px;
+    padding: 10px 12px;
     border: 1px solid #d9e4dc;
-    border-radius: 6px;
+    border-radius: 9px;
     outline: none;
     color: var(--ink);
-    font-size: 13px;
+    background: white;
+    font: inherit;
+    font-size: 14px;
 }
 
-.modal input:focus {
+.modal textarea {
+    min-height: 76px;
+    resize: vertical;
+}
+
+.modal input:focus,
+.modal textarea:focus {
     border-color: var(--green);
     box-shadow: 0 0 0 3px #e1f0e6;
 }
@@ -734,6 +755,7 @@ h1 {
 
 .repeat-setting label {
     display: block;
+    flex: 1;
     margin: 0;
     color: var(--ink);
     font-size: 12px;
@@ -759,6 +781,53 @@ h1 {
     background: #cbd6cf;
     cursor: pointer;
     transition: background-color 0.2s ease;
+}
+
+.stock-unit-field {
+    min-width: 0;
+    margin: 14px 0 0;
+    padding: 0;
+    border: 0;
+}
+
+.stock-unit-field legend {
+    color: #53665d;
+    font-size: 12px;
+    font-weight: 700;
+}
+
+.stock-unit-options {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px;
+    margin-top: 7px;
+}
+
+.stock-unit-options button {
+    min-height: 42px;
+    padding: 7px;
+    border: 1px solid var(--line);
+    border-radius: 9px;
+    background: #fff;
+    color: #60766f;
+    font-size: 12px;
+    font-weight: 600;
+}
+
+.stock-unit-options button.selected {
+    border-color: var(--green);
+    background: #e7f3ed;
+    color: var(--green-dark);
+}
+
+.stock-number-row {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+}
+
+.stock-number-row label {
+    min-width: 0;
 }
 
 .modal .repeat-setting input[type='checkbox']::after {
@@ -862,13 +931,90 @@ h1 {
 .medicine-options button span { color: var(--green); font-size: 16px; font-weight: 400; }
 .medicine-options p { padding: 10px 8px; color: var(--muted); font-size: 10px; line-height: 1.5; }
 
-.full-width {
-    width: 100%;
-    margin-top: 25px;
+.modal-error {
+    flex: 0 0 auto;
+    margin: 0 24px 10px;
+    padding: 10px 12px;
+    border-radius: 9px;
+    background: #fff0ef;
+    color: #a53d3d;
+    font-size: 12px;
+    line-height: 1.45;
+}
+
+.modal-actions {
+    display: flex;
+    flex: 0 0 auto;
+    gap: 10px;
+    padding: 12px 24px 20px;
+    border-top: 1px solid var(--line);
+    background: #fff;
+}
+
+.modal-actions button {
+    min-height: 46px;
+    flex: 1;
+    border-radius: 10px;
+    font-size: 13px;
+    font-weight: 700;
+}
+
+.modal-actions .primary-button {
+    justify-content: center;
+}
+
+.modal-actions button:disabled {
+    cursor: wait;
+    opacity: .7;
+}
+
+.medicine-info .medicine-extra {
+    margin-top: 5px;
+    color: #60766f;
+    font-size: 10px;
+    line-height: 1.4;
+}
+
+.medicine-info .low-stock-note {
+    color: #b34f3e;
+    font-weight: 700;
 }
 
 /* Responsive */
 @media (max-width: 800px) {
+    .modal-backdrop {
+        align-items: end;
+        padding: 10px;
+    }
+
+    .modal {
+        width: min(100%, 560px);
+        max-height: 92dvh;
+        border-radius: 20px;
+    }
+
+    .modal-heading {
+        padding: 18px 18px 14px;
+    }
+
+    .modal-body {
+        padding-right: 18px;
+        padding-left: 18px;
+    }
+
+    .modal-error {
+        margin-right: 18px;
+        margin-left: 18px;
+    }
+
+    .modal-actions {
+        padding: 10px 18px calc(14px + env(safe-area-inset-bottom));
+    }
+
+    .modal-actions button {
+        width: auto;
+    }
+
     .app-shell {
         display: block;
         padding-bottom: 76px;
@@ -1195,6 +1341,7 @@ h1 {
 .intro-description { width: 100%; min-width: 0; overflow-wrap: anywhere; }
 .intro-art { position: relative; display: grid; width: 100%; height: clamp(118px, 24vh, 185px); flex: 0 0 auto; place-items: center; margin-bottom: 18px; overflow: hidden; border-radius: 18px; background: #e4f2e9; }
 .intro-icon { z-index: 1; display: grid; width: 66px; height: 66px; place-items: center; border-radius: 22px; background: var(--green); box-shadow: 0 12px 25px rgba(45, 114, 90, .22); color: #fff; font-size: 36px; }
+.intro-icon { animation: intro-float 3s ease-in-out infinite; }
 .intro-orbit { position: absolute; width: 210px; height: 210px; border: 1px solid rgba(45, 114, 90, .15); border-radius: 50%; }
 .intro-orbit-one { transform: scaleX(1.45) rotate(-24deg); }
 .intro-orbit-two { width: 280px; height: 280px; transform: scaleY(.55) rotate(30deg); }
@@ -1254,8 +1401,11 @@ h1 {
 @media (prefers-reduced-motion: reduce) {
     .login-panel,
     .intro-continue { animation: none; }
+    .intro-icon { animation: none; }
     .intro-dot { transition: none; }
 }
+.intro-icon { will-change: transform; }
+@keyframes intro-float { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-7px); } }
 .login-submit:disabled { cursor: wait; opacity: .86; transform: none; }.button-spinner { width: 14px; height: 14px; border: 2px solid rgba(255,255,255,.4); border-top-color: white; border-radius: 50%; animation: spin .7s linear infinite; }.login-submit:disabled .button-spinner { margin-right: 2px; }
 @keyframes spin { to { transform: rotate(360deg); } }
 .settings-view, .history-view { animation: rise .25s ease-out; }

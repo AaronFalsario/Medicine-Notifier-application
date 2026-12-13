@@ -13,6 +13,7 @@ import {
   View,
 } from 'react-native';
 import { medicineOptions } from '../data/medicineOptions';
+import { getErrorMessage } from './errors';
 import { formatReminderTime } from './reminders';
 
 type AddReminderModalProps = {
@@ -32,9 +33,6 @@ type AddReminderModalProps = {
     },
   ) => Promise<void>;
 };
-
-const errorText = (error: unknown) =>
-  error instanceof Error ? error.message : 'Could not save this medicine. Please try again.';
 
 export default function AddReminderModal({ visible, onClose, onSave }: AddReminderModalProps) {
   const [search, setSearch] = useState('');
@@ -134,7 +132,7 @@ export default function AddReminderModal({ visible, onClose, onSave }: AddRemind
       setRepeatDaily(true);
       closeModal();
     } catch (saveError) {
-      setError(errorText(saveError));
+      setError(getErrorMessage(saveError, 'Medicine could not be saved because the service returned no error details. Check your connection and account settings.'));
     } finally {
       setSaving(false);
     }
@@ -155,7 +153,11 @@ export default function AddReminderModal({ visible, onClose, onSave }: AddRemind
               </Pressable>
             </View>
 
-            <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.content}>
+            <ScrollView
+              style={styles.formScroll}
+              keyboardShouldPersistTaps="handled"
+              contentContainerStyle={styles.content}
+            >
               <Text style={styles.label}>Search medicine</Text>
               <TextInput
                 value={search}
@@ -319,6 +321,8 @@ export default function AddReminderModal({ visible, onClose, onSave }: AddRemind
                   }}
                 />
               )}
+            </ScrollView>
+            <View style={styles.footer}>
               {error ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null}
               <Pressable
                 accessibilityRole="button"
@@ -328,7 +332,7 @@ export default function AddReminderModal({ visible, onClose, onSave }: AddRemind
               >
                 <Text style={styles.saveText}>{saving ? 'Saving…' : 'Save reminder'}</Text>
               </Pressable>
-            </ScrollView>
+            </View>
           </View>
           {Platform.OS === 'ios' && showTimePicker && (
             <View style={styles.timePickerBackdrop}>
@@ -372,13 +376,15 @@ export default function AddReminderModal({ visible, onClose, onSave }: AddRemind
 
 const styles = StyleSheet.create({
   backdrop: { flex: 1, justifyContent: 'flex-end', backgroundColor: 'rgba(24, 43, 37, 0.35)' },
-  sheet: { maxHeight: '88%', backgroundColor: '#f7faf8', borderTopLeftRadius: 20, borderTopRightRadius: 20, paddingTop: 16 },
+  sheet: { height: '88%', maxHeight: '88%', flexShrink: 1, backgroundColor: '#f7faf8', borderTopLeftRadius: 20, borderTopRightRadius: 20, paddingTop: 16 },
   header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 18, paddingBottom: 12, borderBottomWidth: 1, borderBottomColor: '#e5ece8' },
   eyebrow: { color: '#287f68', fontSize: 9, letterSpacing: 1.2, fontWeight: '700' },
   title: { color: '#243c36', fontSize: 19, fontWeight: '700', marginTop: 3 },
   closeButton: { width: 38, height: 38, borderRadius: 19, backgroundColor: '#eaf1ed', alignItems: 'center', justifyContent: 'center' },
   closeText: { color: '#49615a', fontSize: 24, lineHeight: 27 },
-  content: { padding: 18, paddingBottom: 28 },
+  formScroll: { flex: 1 },
+  content: { paddingHorizontal: 18, paddingTop: 8, paddingBottom: 16 },
+  footer: { paddingHorizontal: 18, paddingTop: 10, paddingBottom: 16, borderTopWidth: 1, borderTopColor: '#e5ece8', backgroundColor: '#f7faf8' },
   label: { color: '#30453f', fontSize: 12, fontWeight: '600', marginTop: 10, marginBottom: 5 },
   input: { minHeight: 42, borderWidth: 1, borderColor: '#dce6e1', borderRadius: 10, backgroundColor: '#fff', paddingHorizontal: 11, color: '#21312f', fontSize: 13 },
   notesInput: { minHeight: 62, paddingTop: 9 },
@@ -420,7 +426,7 @@ const styles = StyleSheet.create({
   timePickerDone: { backgroundColor: '#287f68' },
   timePickerDoneText: { color: '#fff', fontSize: 13, fontWeight: '700' },
   error: { color: '#b34343', backgroundColor: '#fff0ef', borderRadius: 9, padding: 11, lineHeight: 18, marginTop: 13 },
-  saveButton: { minHeight: 46, borderRadius: 11, backgroundColor: '#287f68', alignItems: 'center', justifyContent: 'center', marginTop: 15 },
+  saveButton: { minHeight: 46, borderRadius: 11, backgroundColor: '#287f68', alignItems: 'center', justifyContent: 'center', marginTop: 10 },
   saveText: { color: '#fff', fontWeight: '700', fontSize: 14 },
   pressed: { opacity: 0.84 },
   disabled: { opacity: 0.65 },

@@ -5,6 +5,7 @@ import Intro from './Intro';
 import Login from './log';
 import ResetPassword from './pass';
 import { medicineOptions } from './data/medicineOptions';
+import { getErrorMessage } from './errors';
 import { isSupabaseConfigured, supabase, type ReminderRow } from './supabase';
 
 type Reminder = {
@@ -15,20 +16,17 @@ type Reminder = {
   period: string;
   color: string;
   repeatDaily: boolean;
+  instructions: string | null;
+  stockRemaining: number | null;
+  stockUnit: string;
+  unitsPerDose: number;
+  lowStockThreshold: number;
   lastTakenOn: string | null;
   status: 'upcoming' | 'due' | 'taken';
 };
 
 const formatDate = () =>
   new Intl.DateTimeFormat('en-US', { weekday: 'long', month: 'long', day: 'numeric' }).format(new Date());
-
-const getErrorMessage = (error: unknown) => {
-  if (error instanceof Error) return error.message;
-  if (typeof error === 'object' && error !== null && 'message' in error && typeof error.message === 'string') {
-    return error.message;
-  }
-  return 'Please try again.';
-};
 
 const localDateKey = (date = new Date()) => {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
@@ -79,6 +77,11 @@ const mapReminder = (row: ReminderRow): Reminder => {
     period,
     color: 'sky',
     repeatDaily: row.repeat_daily ?? true,
+    instructions: row.instructions ?? null,
+    stockRemaining: row.stock_remaining ?? null,
+    stockUnit: row.stock_unit ?? 'tablets/capsules',
+    unitsPerDose: row.units_per_dose ?? 1,
+    lowStockThreshold: row.low_stock_threshold ?? 5,
     lastTakenOn: row.last_taken_on,
     status: row.last_taken_on === today
       ? 'taken'
@@ -100,6 +103,14 @@ function App() {
   const [isAdding, setIsAdding] = useState(false);
   const [medicineSearch, setMedicineSearch] = useState('');
   const [selectedMedicine, setSelectedMedicine] = useState('');
+  const [medicineInstructions, setMedicineInstructions] = useState('');
+  const [stockRemaining, setStockRemaining] = useState('');
+  const [stockUnit, setStockUnit] = useState('tablets/capsules');
+  const [customStockUnit, setCustomStockUnit] = useState('');
+  const [unitsPerDose, setUnitsPerDose] = useState('1');
+  const [lowStockThreshold, setLowStockThreshold] = useState('5');
+  const [addError, setAddError] = useState('');
+  const [isSavingReminder, setIsSavingReminder] = useState(false);
   const [activeTab, setActiveTab] = useState('Today');
   const [activeSection, setActiveSection] = useState<'overview' | 'history' | 'settings'>('overview');
   const [notificationsEnabled, setNotificationsEnabled] = useState(() => localStorage.getItem('mednotify-notifications') === 'true');
@@ -257,6 +268,13 @@ function App() {
   const openAddModal = () => {
     setMedicineSearch('');
     setSelectedMedicine('');
+    setMedicineInstructions('');
+    setStockRemaining('');
+    setStockUnit('tablets/capsules');
+    setCustomStockUnit('');
+    setUnitsPerDose('1');
+    setLowStockThreshold('5');
+    setAddError('');
     setReminderTime('09:00');
     setRepeatDaily(true);
     setIsAdding(true);
@@ -272,7 +290,7 @@ function App() {
         .eq('user_id', currentUser.id)
         .select('id')
         .single();
-      if (error) throw new Error(error.message);
+      if (error) throw error;
     } catch (error: unknown) {
       setNotice(`Could not update the dose: ${getErrorMessage(error)}`);
       return;
@@ -320,6 +338,28 @@ function App() {
     }
     const form = new FormData(event.currentTarget);
     const time = reminderTime;
+    const remaining = stockRemaining.trim() ? Number(stockRemaining) : null;
+    const units = Number(unitsPerDose);
+    const threshold = Number(lowStockThreshold);
+    const unit = stockUnit === 'custom' ? customStockUnit.trim() : stockUnit;
+    if (remaining !== null && (!Number.isInteger(remaining) || remaining < 0)) {
+      setAddError('Enter a whole number of units remaining, or leave it blank to skip stock tracking.');
+      return;
+    }
+    if (!Number.isInteger(units) || units < 1) {
+      setAddError('Units per dose must be a whole number greater than zero.');
+      return;
+    }
+    if (!Number.isInteger(threshold) || threshold < 0) {
+      setAddError('The low-stock alert must be zero or a positive whole number.');
+      return;
+    }
+    if (remaining !== null && !unit) {
+      setAddError('Enter a name for the custom stock unit.');
+      return;
+    }
+    setAddError('');
+    setIsSavingReminder(true);
     try {
       const { data, error } = await supabase
         .from('medication_reminders')
@@ -329,6 +369,11 @@ function App() {
           dose: String(form.get('dose')).trim(),
           reminder_time: `${time}:00`,
           repeat_daily: repeatDaily,
+          instructions: medicineInstructions.trim() || null,
+          stock_remaining: remaining,
+          stock_unit: unit || 'tablets/capsules',
+          units_per_dose: units,
+          low_stock_threshold: threshold,
         })
         .select('*')
         .single();
@@ -343,11 +388,13 @@ function App() {
         error: '',
       }));
     } catch (error: unknown) {
-      setNotice(`Could not save the medicine: ${getErrorMessage(error)}`);
+      setAddError(getErrorMessage(error));
+      setIsSavingReminder(false);
       return;
     }
 
     setIsAdding(false);
+    setIsSavingReminder(false);
     setNotice(repeatDaily
       ? 'New medicine added. Its phone reminder will repeat every day.'
       : 'New medicine added. Daily repeat is off.');
@@ -360,7 +407,7 @@ function App() {
       email: email.trim().toLowerCase(),
       password,
     });
-    if (error) throw new Error(error.message);
+    if (error) throw error;
     setAuthView('login');
   };
 
@@ -374,7 +421,7 @@ function App() {
         emailRedirectTo: window.location.origin,
       },
     });
-    if (error) throw new Error(error.message);
+    if (error) throw error;
     setAuthView('login');
     return data.session ? undefined : 'Account created. Check your email to confirm it, then sign in.';
   };
@@ -384,7 +431,7 @@ function App() {
     const { error } = await supabase.auth.resetPasswordForEmail(email.trim().toLowerCase(), {
       redirectTo: window.location.origin,
     });
-    if (error) throw new Error(error.message);
+    if (error) throw error;
   };
 
   const updatePassword = async (password: string) => {
@@ -399,7 +446,7 @@ function App() {
     if (!supabase) return;
     try {
       const { error } = await supabase.auth.signOut();
-      if (error) throw new Error(error.message);
+      if (error) throw error;
     } catch (error: unknown) {
       setNotice(`Could not sign out: ${getErrorMessage(error)}`);
       return;
@@ -575,6 +622,12 @@ function App() {
                 <div className="medicine-info">
                   <h3>{reminder.name}</h3>
                   <p>{reminder.dose}</p>
+                  {reminder.instructions && <p className="medicine-extra">{reminder.instructions}</p>}
+                  {reminder.stockRemaining !== null && (
+                    <p className={`medicine-extra${reminder.stockRemaining <= reminder.lowStockThreshold ? ' low-stock-note' : ''}`}>
+                      {reminder.stockRemaining} {reminder.stockUnit} left
+                    </p>
+                  )}
                 </div>
                 <div className="medicine-time">
                   <strong>{reminder.time}</strong>
@@ -629,82 +682,166 @@ function App() {
                 ×
               </button>
             </div>
-            <label>Search medicine
-              <div className="medicine-picker">
-                <input type="search" value={medicineSearch} onChange={(event) => setMedicineSearch(event.target.value)} placeholder="Search 100 medicines..." aria-label="Search medicines" />
-                <div className="medicine-options" role="listbox" aria-label="Medicine choices">
-                  {filteredMedicines.length > 0 ? filteredMedicines.map((medicine) => <button type="button" key={medicine} className={selectedMedicine === medicine ? 'chosen' : ''} onClick={() => { setSelectedMedicine(medicine); setMedicineSearch(medicine); }}>{medicine}<span>+</span></button>) : <p>No matching medicine. You can enter a custom name below.</p>}
+            <div className="modal-body">
+              <label>Search medicine
+                <div className="medicine-picker">
+                  <input type="search" value={medicineSearch} onChange={(event) => setMedicineSearch(event.target.value)} placeholder="Search medicines..." aria-label="Search medicines" />
+                  {medicineSearch.trim() && (
+                    <div className="medicine-options" role="listbox" aria-label="Medicine choices">
+                      {filteredMedicines.length > 0 ? filteredMedicines.slice(0, 15).map((medicine) => <button type="button" key={medicine} className={selectedMedicine === medicine ? 'chosen' : ''} onClick={() => { setSelectedMedicine(medicine); setMedicineSearch(medicine); }}>{medicine}<span>+</span></button>) : <p>No matching medicine. You can enter a custom name below.</p>}
+                    </div>
+                  )}
                 </div>
+              </label>
+              <label>Medicine name
+                <input name="name" value={selectedMedicine} onChange={(event) => setSelectedMedicine(event.target.value)} placeholder="Select above or enter custom name" required />
+              </label>
+              <label>
+                Dosage
+                <input name="dose" placeholder="e.g. 1 tablet" required />
+              </label>
+              <label>
+                Instructions or notes (optional)
+                <textarea
+                  value={medicineInstructions}
+                  onChange={(event) => setMedicineInstructions(event.target.value)}
+                  placeholder="For example: take with food"
+                  maxLength={400}
+                  rows={3}
+                />
+              </label>
+              <label>
+                Units remaining (optional)
+                <input
+                  type="number"
+                  min="0"
+                  step="1"
+                  inputMode="numeric"
+                  value={stockRemaining}
+                  onChange={(event) => setStockRemaining(event.target.value)}
+                  placeholder="Leave blank to skip stock tracking"
+                />
+              </label>
+              <fieldset className="stock-unit-field">
+                <legend>Stock unit</legend>
+                <div className="stock-unit-options">
+                  {[
+                    ['tablets/capsules', 'tablets/capsules'],
+                    ['doses', 'doses'],
+                    ['custom', 'Other'],
+                  ].map(([value, label]) => (
+                    <button
+                      key={value}
+                      type="button"
+                      className={stockUnit === value ? 'selected' : ''}
+                      aria-pressed={stockUnit === value}
+                      onClick={() => setStockUnit(value)}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </fieldset>
+              {stockUnit === 'custom' && (
+                <label>
+                  Custom stock unit
+                  <input
+                    value={customStockUnit}
+                    onChange={(event) => setCustomStockUnit(event.target.value)}
+                    placeholder="e.g. mL or puffs"
+                  />
+                </label>
+              )}
+              <div className="stock-number-row">
+                <label>
+                  Units per dose
+                  <input
+                    type="number"
+                    min="1"
+                    step="1"
+                    inputMode="numeric"
+                    value={unitsPerDose}
+                    onChange={(event) => setUnitsPerDose(event.target.value)}
+                  />
+                </label>
+                <label>
+                  Low-stock alert at
+                  <input
+                    type="number"
+                    min="0"
+                    step="1"
+                    inputMode="numeric"
+                    value={lowStockThreshold}
+                    onChange={(event) => setLowStockThreshold(event.target.value)}
+                  />
+                </label>
               </div>
-            </label>
-            <label>Medicine name
-              <input name="name" value={selectedMedicine} onChange={(event) => setSelectedMedicine(event.target.value)} placeholder="Select above or enter custom name" required />
-            </label>
-            <label>
-              Dosage
-              <input name="dose" placeholder="e.g. 1 tablet" required />
-            </label>
-            <div className="repeat-setting">
-              <div>
-                <label htmlFor="daily-intake">Is this a daily intake?</label>
-                <p id="daily-intake-help">
+              <div className="repeat-setting">
+                <div>
+                  <label htmlFor="daily-intake">Is this a daily intake?</label>
+                  <p id="daily-intake-help">
+                    {repeatDaily
+                      ? 'Yes — the phone reminder repeats every day at this time.'
+                      : 'No — this medicine will not have a recurring phone reminder.'}
+                  </p>
+                </div>
+                <input
+                  id="daily-intake"
+                  name="repeatDaily"
+                  type="checkbox"
+                  role="switch"
+                  aria-describedby="daily-intake-help"
+                  checked={repeatDaily}
+                  onChange={(event) => setRepeatDaily(event.target.checked)}
+                />
+              </div>
+              <div className="time-field">
+                <span className="time-field-label">Reminder time</span>
+                <div className="time-picker-control" role="group" aria-label="Choose reminder time">
+                  <select
+                    aria-label="Hour"
+                    value={String(selectedHour).padStart(2, '0')}
+                    onChange={(event) => setReminderTime(to24HourTime(Number(event.target.value), Number(minuteText), selectedPeriod))}
+                  >
+                    {Array.from({ length: 12 }, (_, index) => {
+                      const hour = String(index + 1).padStart(2, '0');
+                      return <option key={hour} value={hour}>{hour}</option>;
+                    })}
+                  </select>
+                  <span aria-hidden="true">:</span>
+                  <select
+                    aria-label="Minute"
+                    value={minuteText}
+                    onChange={(event) => setReminderTime(to24HourTime(selectedHour, Number(event.target.value), selectedPeriod))}
+                  >
+                    {Array.from({ length: 60 }, (_, minute) => {
+                      const value = String(minute).padStart(2, '0');
+                      return <option key={value} value={value}>{value}</option>;
+                    })}
+                  </select>
+                  <select
+                    aria-label="AM or PM"
+                    value={selectedPeriod}
+                    onChange={(event) => setReminderTime(to24HourTime(selectedHour, Number(minuteText), event.target.value))}
+                  >
+                    <option value="AM">AM</option>
+                    <option value="PM">PM</option>
+                  </select>
+                </div>
+                <p className="time-preview" aria-live="polite">
                   {repeatDaily
-                    ? 'Yes — the phone reminder repeats every day at this time.'
-                    : 'No — this medicine will not have a recurring phone reminder.'}
+                    ? `Next reminder: ${nextReminderLabel}. Repeats every day.`
+                    : 'Daily repetition is off; no recurring phone notification will be scheduled.'}
                 </p>
               </div>
-              <input
-                id="daily-intake"
-                name="repeatDaily"
-                type="checkbox"
-                role="switch"
-                aria-describedby="daily-intake-help"
-                checked={repeatDaily}
-                onChange={(event) => setRepeatDaily(event.target.checked)}
-              />
             </div>
-            <div className="time-field">
-              <span className="time-field-label">Reminder time</span>
-              <div className="time-picker-control" role="group" aria-label="Choose reminder time">
-                <select
-                  aria-label="Hour"
-                  value={String(selectedHour).padStart(2, '0')}
-                  onChange={(event) => setReminderTime(to24HourTime(Number(event.target.value), Number(minuteText), selectedPeriod))}
-                >
-                  {Array.from({ length: 12 }, (_, index) => {
-                    const hour = String(index + 1).padStart(2, '0');
-                    return <option key={hour} value={hour}>{hour}</option>;
-                  })}
-                </select>
-                <span aria-hidden="true">:</span>
-                <select
-                  aria-label="Minute"
-                  value={minuteText}
-                  onChange={(event) => setReminderTime(to24HourTime(selectedHour, Number(event.target.value), selectedPeriod))}
-                >
-                  {Array.from({ length: 60 }, (_, minute) => {
-                    const value = String(minute).padStart(2, '0');
-                    return <option key={value} value={value}>{value}</option>;
-                  })}
-                </select>
-                <select
-                  aria-label="AM or PM"
-                  value={selectedPeriod}
-                  onChange={(event) => setReminderTime(to24HourTime(selectedHour, Number(minuteText), event.target.value))}
-                >
-                  <option value="AM">AM</option>
-                  <option value="PM">PM</option>
-                </select>
-              </div>
-              <p className="time-preview" aria-live="polite">
-                {repeatDaily
-                  ? `Next reminder: ${nextReminderLabel}. Repeats every day.`
-                  : 'Daily repetition is off; no recurring phone notification will be scheduled.'}
-              </p>
+            {addError && <p className="modal-error" role="alert">{addError}</p>}
+            <div className="modal-actions">
+              <button className="secondary-button" type="button" onClick={() => setIsAdding(false)}>Cancel</button>
+              <button className="primary-button" type="submit" disabled={isSavingReminder}>
+                {isSavingReminder ? 'Saving…' : 'Save reminder'}
+              </button>
             </div>
-            <button className="primary-button full-width" type="submit">
-              Save reminder
-            </button>
           </form>
         </div>
       )}

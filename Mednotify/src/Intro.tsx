@@ -26,6 +26,13 @@ const slides = [
     description: 'Review your recent dose history and keep your routine moving forward.',
     details: ['Track today’s progress', 'Review recently completed doses'],
   },
+  {
+    icon: '♡',
+    eyebrow: 'A ROUTINE THAT FITS YOU',
+    title: 'Keep the details that matter close.',
+    description: 'Save medicine instructions and keep an eye on your remaining stock.',
+    details: ['Add personal instructions for each medicine', 'Track stock and get low-stock reminders'],
+  },
 ];
 
 export default function Intro({ onComplete }: IntroProps) {

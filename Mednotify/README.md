@@ -22,6 +22,8 @@ npm run native:start
 
 Install Expo Go on a development phone and scan the QR code. Sign-up and schedule sync require the Supabase setup above. Each medicine can have a repeating daily phone alarm at its selected time; daily repeat is on by default and can be turned off per medicine. When the first daily medicine is saved, the app requests notification permission. Notifications run on the device while the app is closed; they are not calendar events or guaranteed system alarms. If permission is denied, enable notifications in the app's Settings or your phone settings.
 
+The introduction is shown on the first launch of each installation and its completion is saved on the device. Android app-data backup is disabled so reinstalling the Android app starts with the introduction again; medicine schedules and accounts remain stored in Supabase.
+
 ## Run the browser preview
 
 The browser preview uses the same Supabase project and public environment variables as the native app:

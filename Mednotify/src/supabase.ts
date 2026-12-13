@@ -8,6 +8,11 @@ export type ReminderRow = {
   reminder_time: string;
   repeat_daily: boolean;
   last_taken_on: string | null;
+  instructions: string | null;
+  stock_remaining: number | null;
+  stock_unit: string;
+  units_per_dose: number;
+  low_stock_threshold: number;
   created_at: string;
 };
 
@@ -24,6 +29,11 @@ type Database = {
           reminder_time: string;
           repeat_daily?: boolean;
           last_taken_on?: string | null;
+          instructions?: string | null;
+          stock_remaining?: number | null;
+          stock_unit?: string;
+          units_per_dose?: number;
+          low_stock_threshold?: number;
           created_at?: string;
         };
         Update: {
@@ -34,6 +44,11 @@ type Database = {
           reminder_time?: string;
           repeat_daily?: boolean;
           last_taken_on?: string | null;
+          instructions?: string | null;
+          stock_remaining?: number | null;
+          stock_unit?: string;
+          units_per_dose?: number;
+          low_stock_threshold?: number;
           created_at?: string;
         };
         Relationships: [];

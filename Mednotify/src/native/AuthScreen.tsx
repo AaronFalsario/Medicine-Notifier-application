@@ -13,6 +13,7 @@ import {
   useWindowDimensions,
   View,
 } from 'react-native';
+import { getErrorMessage } from './errors';
 
 export type AuthView = 'login' | 'signup' | 'reset' | 'update-password';
 
@@ -23,9 +24,6 @@ type AuthScreenProps = {
   onRequestPasswordReset: (email: string) => Promise<string | null>;
   onUpdatePassword: (password: string) => Promise<string | null>;
 };
-
-const errorText = (error: unknown) =>
-  error instanceof Error ? error.message : 'Something went wrong. Please try again.';
 
 export default function AuthScreen({
   initialView,
@@ -109,7 +107,7 @@ export default function AuthScreen({
       }
     } catch (submitError) {
       Keyboard.dismiss();
-      setError(errorText(submitError));
+      setError(getErrorMessage(submitError));
     } finally {
       setIsSubmitting(false);
     }

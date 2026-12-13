@@ -17,6 +17,7 @@
     },
     "android": {
       "package": "com.mednotify.mobile",
+      "allowBackup": false,
       "adaptiveIcon": {
         "foregroundImage": "./src/assets/mednotify-adaptive-icon.png",
         "backgroundColor": "#287f68"

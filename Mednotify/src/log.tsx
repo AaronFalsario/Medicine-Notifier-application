@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from 'react';
+import { getErrorMessage } from './errors';
 
 type LoginProps = {
 	onLogin: (email: string, password: string) => Promise<void>;
@@ -35,7 +36,7 @@ function Login({ onLogin, onCreateAccount, onForgotPassword }: LoginProps) {
 				await onLogin(email, password);
 			}
 		} catch (submitError) {
-			setError(submitError instanceof Error ? submitError.message : 'Unable to complete sign-in. Please try again.');
+			setError(getErrorMessage(submitError, 'Sign-in failed without a readable error. Check your connection and try again.'));
 		} finally {
 			setIsSubmitting(false);
 		}

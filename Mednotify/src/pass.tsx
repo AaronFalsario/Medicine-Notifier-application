@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from 'react';
+import { getErrorMessage } from './errors';
 
 type ResetPasswordProps = {
   isUpdatingPassword: boolean;
@@ -40,7 +41,7 @@ function ResetPassword({
         setNotice('If an account exists for that email, a secure reset link is on its way.');
       }
     } catch (submitError) {
-      setError(submitError instanceof Error ? submitError.message : 'Unable to complete password recovery. Please try again.');
+      setError(getErrorMessage(submitError, 'Password recovery failed without a readable error. Check your connection and try again.'));
     } finally {
       setIsSubmitting(false);
     }

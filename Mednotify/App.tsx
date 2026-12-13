@@ -15,10 +15,13 @@ import {
 } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import * as Notifications from 'expo-notifications';
+import * as Application from 'expo-application';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import type { User } from '@supabase/supabase-js';
 import AddReminderModal from './src/native/AddReminderModal';
 import AuthScreen, { type AuthView } from './src/native/AuthScreen';
+import { getErrorMessage } from './src/native/errors';
+import OnboardingScreen from './src/native/OnboardingScreen';
 import {
   formatReminderTime,
   isDoseLogRow,
@@ -30,7 +33,7 @@ import {
   type DoseLog,
   type Reminder,
 } from './src/native/reminders';
-import { isSupabaseConfigured, supabase } from './src/native/supabase';
+import { isSupabaseConfigured, supabase, type ReminderRow } from './src/native/supabase';
 
 type Section = 'overview' | 'history' | 'settings';
 
@@ -46,8 +49,7 @@ Notifications.setNotificationHandler({
   }),
 });
 
-const errorMessage = (error: unknown) =>
-  error instanceof Error ? error.message : 'Something went wrong. Please try again.';
+const errorMessage = (error: unknown, fallback?: string) => getErrorMessage(error, fallback);
 
 export default function App() {
   const [user, setUser] = useState<User | null>(null);
@@ -56,6 +58,7 @@ export default function App() {
   const [activeSection, setActiveSection] = useState<Section>('overview');
   const [sectionProgress] = useState(() => new Animated.Value(1));
   const [authView, setAuthView] = useState<AuthView>('login');
+  const [hasSeenIntro, setHasSeenIntro] = useState<boolean | null>(null);
   const [isBooting, setIsBooting] = useState(isSupabaseConfigured);
   const [isLoadingReminders, setIsLoadingReminders] = useState(false);
   const [isLoadingHistory, setIsLoadingHistory] = useState(false);
@@ -67,7 +70,7 @@ export default function App() {
 
   useEffect(() => {
     if (!notice) return;
-    const timer = setTimeout(() => setNotice(''), 3500);
+    const timer = setTimeout(() => setNotice(''), 8000);
     return () => clearTimeout(timer);
   }, [notice]);
 
@@ -83,32 +86,96 @@ export default function App() {
   }, [activeSection, sectionProgress, user]);
 
   useEffect(() => {
-    void AsyncStorage.getItem('mednotify:notifications-enabled')
-      .then((enabled) => setNotificationsEnabled(enabled === 'true'))
-      .catch((error: unknown) => showNotice(`Could not read notification settings: ${errorMessage(error)}`));
-  }, [showNotice]);
+    let active = true;
+    void (async () => {
+      try {
+        const installedAt = await Application.getInstallationTimeAsync();
+        const installMarker = installedAt.toISOString();
+        const previousInstallMarker = await AsyncStorage.getItem('mednotify:installation-time');
+        if (previousInstallMarker !== installMarker) {
+          await AsyncStorage.multiRemove([
+            'mednotify:intro-seen',
+            'mednotify:notifications-enabled',
+          ]);
+          await AsyncStorage.setItem('mednotify:installation-time', installMarker);
+          if (active) {
+            setHasSeenIntro(false);
+            setNotificationsEnabled(false);
+          }
+          return;
+        }
+
+        const [introPreference, notificationPreference] = await AsyncStorage.multiGet([
+          'mednotify:intro-seen',
+          'mednotify:notifications-enabled',
+        ]);
+        if (active) {
+          setHasSeenIntro(introPreference[1] === 'true');
+          setNotificationsEnabled(notificationPreference[1] === 'true');
+        }
+      } catch (error: unknown) {
+        if (active) {
+          setHasSeenIntro(false);
+          setNotificationsEnabled(false);
+          Alert.alert('Could not read this installation’s settings', errorMessage(error));
+        }
+      }
+    })();
+
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const loadReminders = useCallback(async (userId: string) => {
     if (!supabase) throw new Error('Supabase is not configured.');
     setIsLoadingReminders(true);
+    const showSavedSchedule = async (serverError: unknown): Promise<never> => {
+      let cached: string | null;
+      try {
+        cached = await AsyncStorage.getItem(`mednotify:reminders:${userId}`);
+      } catch (cacheError: unknown) {
+        throw new Error(
+          `Could not load your medicine schedule: ${errorMessage(serverError)} `
+          + `The offline copy could not be read: ${errorMessage(cacheError)}`,
+          { cause: cacheError },
+        );
+      }
+      if (!cached) {
+        throw new Error(`Could not load your medicine schedule: ${errorMessage(serverError)}`, { cause: serverError });
+      }
+
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(cached);
+      } catch {
+        throw new Error('Your saved offline medicine schedule is damaged. Connect to the internet to sync a fresh copy.');
+      }
+      if (!Array.isArray(parsed) || !parsed.every(isReminderRow)) {
+        throw new Error('Your saved offline medicine schedule is not valid. Connect to the internet to sync a fresh copy.');
+      }
+      setReminders(parsed.map((row) => mapReminder(row)));
+      throw new Error(
+        `Could not sync your schedule. Showing its saved copy. ${errorMessage(serverError)}`,
+        { cause: serverError },
+      );
+    };
+
     try {
-      const { data, error } = await supabase
+      const request = supabase
         .from('medication_reminders')
         .select('*')
         .eq('user_id', userId)
         .order('reminder_time');
-      if (error) {
-        const cached = await AsyncStorage.getItem(`mednotify:reminders:${userId}`);
-        if (cached) {
-          const parsed: unknown = JSON.parse(cached);
-          if (!Array.isArray(parsed) || !parsed.every(isReminderRow)) {
-            throw new Error('The saved offline schedule is invalid and could not be loaded.');
-          }
-          setReminders(parsed.map((row) => mapReminder(row)));
-          throw new Error(`Could not sync your schedule. Showing its saved copy. ${error.message}`);
-        }
-        throw error;
+      let result: Awaited<typeof request>;
+      try {
+        result = await request;
+      } catch (requestError: unknown) {
+        return await showSavedSchedule(requestError);
       }
+      if (result.error) return await showSavedSchedule(result.error);
+
+      const { data } = result;
       const mapped = data.map((row) => mapReminder(row));
       setReminders(mapped);
       void AsyncStorage.setItem(`mednotify:reminders:${userId}`, JSON.stringify(data))
@@ -138,6 +205,22 @@ export default function App() {
     }
   }, []);
 
+  const refreshUserData = useCallback(async (userId: string) => {
+    const [scheduleResult, historyResult] = await Promise.allSettled([
+      loadReminders(userId),
+      loadDoseHistory(userId),
+    ]);
+    const errors = [
+      scheduleResult.status === 'rejected'
+        ? `Medicine schedule: ${errorMessage(scheduleResult.reason)}`
+        : '',
+      historyResult.status === 'rejected'
+        ? `Dose history: ${errorMessage(historyResult.reason)}`
+        : '',
+    ].filter(Boolean);
+    if (errors.length) showNotice(`Some account data could not be loaded. ${errors.join(' ')}`);
+  }, [loadDoseHistory, loadReminders, showNotice]);
+
   useEffect(() => {
     const client = supabase;
     if (!client) return;
@@ -147,8 +230,7 @@ export default function App() {
       setUser(nextUser);
       if (nextUser) {
         setIsBooting(false);
-        void Promise.all([loadReminders(nextUser.id), loadDoseHistory(nextUser.id)])
-          .catch((error: unknown) => showNotice(errorMessage(error)));
+        void refreshUserData(nextUser.id);
       } else {
         setReminders([]);
         setDoseLogs([]);
@@ -159,7 +241,7 @@ export default function App() {
     });
 
     return () => subscription.unsubscribe();
-  }, [loadDoseHistory, loadReminders, showNotice]);
+  }, [refreshUserData]);
 
   useEffect(() => {
     const client = supabase;
@@ -195,16 +277,19 @@ export default function App() {
     if (!user || !supabase) return;
     const subscription = AppState.addEventListener('change', (state) => {
       if (state === 'active') {
-        void Promise.all([loadReminders(user.id), loadDoseHistory(user.id)])
-          .catch((error: unknown) => showNotice(errorMessage(error)));
+        void refreshUserData(user.id);
       }
     });
     return () => subscription.remove();
-  }, [loadDoseHistory, loadReminders, showNotice, user]);
+  }, [refreshUserData, user]);
 
   useEffect(() => {
     if (!notificationsEnabled) return;
-    void syncDailyNotifications(reminders).catch((error: unknown) => showNotice(errorMessage(error)));
+    void syncDailyNotifications(reminders)
+      .then((warnings) => {
+        if (warnings.length) showNotice(`New phone reminders are active, but some old copies could not be cleared and may cause duplicates: ${warnings.join(' ')}`);
+      })
+      .catch((error: unknown) => showNotice(`Medicine notifications could not be updated: ${errorMessage(error)}`));
   }, [notificationsEnabled, reminders, showNotice]);
 
   const takenCount = reminders.filter((reminder) => reminder.status === 'taken').length;
@@ -266,20 +351,54 @@ export default function App() {
     },
   ) => {
     if (!supabase || !user) throw new Error('Sign in before saving a medicine.');
-    const { error } = await supabase.from('medication_reminders').insert({
-      user_id: user.id,
-      name,
-      dose,
-      reminder_time: `${time}:00`,
-      repeat_daily: details.repeatDaily,
-      instructions: details.instructions,
-      stock_remaining: details.stockRemaining,
-      stock_unit: details.stockUnit,
-      units_per_dose: details.unitsPerDose,
-      low_stock_threshold: details.lowStockThreshold,
-    });
+    const { data, error } = await supabase
+      .from('medication_reminders')
+      .insert({
+        user_id: user.id,
+        name,
+        dose,
+        reminder_time: `${time}:00`,
+        repeat_daily: details.repeatDaily,
+        instructions: details.instructions,
+        stock_remaining: details.stockRemaining,
+        stock_unit: details.stockUnit,
+        units_per_dose: details.unitsPerDose,
+        low_stock_threshold: details.lowStockThreshold,
+      })
+      .select('*')
+      .single();
     if (error) throw error;
-    const savedReminders = await loadReminders(user.id);
+    const savedReminder = mapReminder(data);
+    const savedReminders = [...reminders.filter((reminder) => reminder.id !== savedReminder.id), savedReminder]
+      .sort((left, right) => left.time.localeCompare(right.time));
+    setReminders(savedReminders);
+    try {
+      const cacheKey = `mednotify:reminders:${user.id}`;
+      const cached = await AsyncStorage.getItem(cacheKey);
+      let cachedRows: ReminderRow[] = [];
+      if (cached) {
+        const parsed: unknown = JSON.parse(cached);
+        if (Array.isArray(parsed) && parsed.every(isReminderRow)) {
+          cachedRows = parsed.map((row) => ({
+            ...row,
+            repeat_daily: row.repeat_daily ?? true,
+            instructions: row.instructions ?? null,
+            stock_remaining: row.stock_remaining ?? null,
+            stock_unit: row.stock_unit ?? 'tablets/capsules',
+            units_per_dose: row.units_per_dose ?? 1,
+            low_stock_threshold: row.low_stock_threshold ?? 5,
+          }));
+        }
+      }
+      const updatedCache = [
+        ...cachedRows.filter((row) => row.id !== savedReminder.id),
+        data,
+      ].sort((left, right) => left.reminder_time.localeCompare(right.reminder_time));
+      await AsyncStorage.setItem(cacheKey, JSON.stringify(updatedCache));
+    } catch (cacheError: unknown) {
+      showNotice(`Medicine saved to your account, but its offline copy could not be updated: ${errorMessage(cacheError)}`);
+    }
+
     let reminderNotificationsEnabled = notificationsEnabled;
     let notificationSetupError = '';
     const hasDailyReminders = savedReminders.some((reminder) => reminder.repeatDaily);
@@ -289,7 +408,7 @@ export default function App() {
       try {
         reminderNotificationsEnabled = await enableNotifications(savedReminders);
       } catch (notificationError: unknown) {
-        notificationSetupError = `Notification setup failed: ${errorMessage(notificationError)}`;
+        notificationSetupError = `Medicine saved, but notification setup failed: ${errorMessage(notificationError)}`;
       }
     }
 
@@ -325,13 +444,17 @@ export default function App() {
 
   const updateTaken = async (reminder: Reminder, taken: boolean) => {
     if (!supabase || !user) return;
-    const { data: stockRemaining, error } = await supabase.rpc('set_medication_dose_taken', {
-      p_reminder_id: reminder.id,
-      p_taken: taken,
-      p_dose_date: localDateKey(),
-    });
-    if (error) {
-      showNotice(`Could not update ${reminder.name}: ${error.message}`);
+    let stockRemaining: number | null;
+    try {
+      const { data, error } = await supabase.rpc('set_medication_dose_taken', {
+        p_reminder_id: reminder.id,
+        p_taken: taken,
+        p_dose_date: localDateKey(),
+      });
+      if (error) throw error;
+      stockRemaining = data;
+    } catch (error: unknown) {
+      showNotice(`Could not update ${reminder.name}: ${errorMessage(error, 'The dose update failed without a readable error. Check your connection and try again.')}`);
       return;
     }
     setReminders((current) =>
@@ -382,7 +505,9 @@ export default function App() {
       .from('medication_reminders')
       .update({ stock_remaining: stockRemaining })
       .eq('id', reminder.id)
-      .eq('user_id', user.id);
+      .eq('user_id', user.id)
+      .select('id')
+      .single();
     if (error) throw error;
     setReminders((current) =>
       current.map((item) => item.id === reminder.id ? { ...item, stockRemaining } : item),
@@ -391,19 +516,26 @@ export default function App() {
   };
 
   const removeReminder = (reminder: Reminder) => {
+    const userId = user?.id;
     Alert.alert('Remove medicine?', `Remove ${reminder.name} from your schedule?`, [
       { text: 'Keep', style: 'cancel' },
       {
         text: 'Remove',
         style: 'destructive',
         onPress: () => {
-          if (!supabase) return;
+          if (!supabase || !userId) {
+            showNotice('Sign in again before removing a medicine.');
+            return;
+          }
           void (async () => {
             try {
               const { error } = await supabase
                 .from('medication_reminders')
                 .delete()
-                .eq('id', reminder.id);
+                .eq('id', reminder.id)
+                .eq('user_id', userId)
+                .select('id')
+                .single();
               if (error) throw error;
               setReminders((current) => current.filter((item) => item.id !== reminder.id));
               showNotice('Medicine removed from your schedule.');
@@ -433,10 +565,17 @@ export default function App() {
       return false;
     }
 
-    await syncDailyNotifications(scheduledReminders);
-    await AsyncStorage.setItem('mednotify:notifications-enabled', 'true');
+    const cleanupWarnings = await syncDailyNotifications(scheduledReminders);
     setNotificationsEnabled(true);
-    showNotice('Daily medicine notifications are enabled on this device.');
+    try {
+      await AsyncStorage.setItem('mednotify:notifications-enabled', 'true');
+    } catch (error: unknown) {
+      showNotice(`Phone reminders are scheduled for this session, but the setting could not be saved: ${errorMessage(error)}`);
+      return true;
+    }
+    showNotice(cleanupWarnings.length
+      ? `Daily phone reminders are active, but some old copies could not be cleared and may cause duplicates: ${cleanupWarnings.join(' ')}`
+      : 'Daily medicine notifications are enabled on this device.');
     return true;
   };
 
@@ -458,13 +597,37 @@ export default function App() {
   };
 
   const signOut = async () => {
-    if (!supabase) return;
-    await Notifications.cancelAllScheduledNotificationsAsync();
-    await AsyncStorage.removeItem('mednotify:notifications-enabled');
+    if (!supabase) {
+      showNotice('Sign out is unavailable because Supabase is not configured.');
+      return;
+    }
+    const cleanupErrors: string[] = [];
+    try {
+      await Notifications.cancelAllScheduledNotificationsAsync();
+    } catch (error: unknown) {
+      cleanupErrors.push(`Phone reminders could not be cleared: ${errorMessage(error)}`);
+    }
+    try {
+      await AsyncStorage.removeItem('mednotify:notifications-enabled');
+    } catch (error: unknown) {
+      cleanupErrors.push(`The local notification setting could not be cleared: ${errorMessage(error)}`);
+    }
     setNotificationsEnabled(false);
     const { error } = await supabase.auth.signOut();
     setDoseLogs([]);
-    if (error) showNotice(`Could not sign out: ${error.message}`);
+    if (error) throw error;
+    showNotice(cleanupErrors.length
+      ? `Signed out. ${cleanupErrors.join(' ')}`
+      : 'You have been signed out.');
+  };
+
+  const completeIntro = async () => {
+    try {
+      await AsyncStorage.setItem('mednotify:intro-seen', 'true');
+    } catch (error) {
+      Alert.alert('Could not save this setting', errorMessage(error));
+    }
+    setHasSeenIntro(true);
   };
 
   if (!isSupabaseConfigured) {
@@ -494,6 +657,24 @@ export default function App() {
     return (
       <SafeAreaProvider>
         <AppLoadingScreen />
+      </SafeAreaProvider>
+    );
+  }
+
+  if (hasSeenIntro === null) {
+    return (
+      <SafeAreaProvider>
+        <AppLoadingScreen />
+      </SafeAreaProvider>
+    );
+  }
+
+  if (!hasSeenIntro) {
+    return (
+      <SafeAreaProvider>
+        <SafeAreaView style={styles.safeArea}>
+          <OnboardingScreen onComplete={() => void completeIntro()} />
+        </SafeAreaView>
       </SafeAreaProvider>
     );
   }
@@ -538,7 +719,7 @@ export default function App() {
           </Pressable>
         </View>
 
-        <ScrollView contentContainerStyle={styles.scrollContent}>
+        <ScrollView style={styles.mainScroll} contentContainerStyle={styles.scrollContent}>
           <Animated.View style={{ opacity: sectionProgress, transform: [{ translateY: sectionOffset }] }}>
           {activeSection === 'overview' && (
             <Overview
@@ -570,13 +751,13 @@ export default function App() {
           </Animated.View>
         </ScrollView>
 
+        {notice ? <Text accessibilityRole="alert" style={styles.toast}>{notice}</Text> : null}
         <View style={styles.tabBar}>
           <TabButton label="Today" icon="▦" active={activeSection === 'overview'} onPress={() => setActiveSection('overview')} />
           <TabButton label="History" icon="◷" active={activeSection === 'history'} onPress={() => setActiveSection('history')} />
           <TabButton label="Settings" icon="⚙" active={activeSection === 'settings'} onPress={() => setActiveSection('settings')} />
         </View>
 
-        {notice ? <Text accessibilityRole="alert" style={styles.toast}>{notice}</Text> : null}
         <AddReminderModal visible={isAdding} onClose={() => setIsAdding(false)} onSave={addReminder} />
       </SafeAreaView>
     </SafeAreaProvider>
@@ -965,34 +1146,54 @@ function TabButton({
   );
 }
 
-async function syncDailyNotifications(reminders: Reminder[]) {
+async function syncDailyNotifications(reminders: Reminder[]): Promise<string[]> {
   const scheduled = await Notifications.getAllScheduledNotificationsAsync();
   const dailyReminders = scheduled.filter((notification) =>
     notification.content.data?.mednotifyKind === 'daily-dose'
     || (notification.content.title?.startsWith('Medicine reminder:') ?? false),
   );
-  await Promise.all(
-    dailyReminders.map((notification) =>
-      Notifications.cancelScheduledNotificationAsync(notification.identifier),
-    ),
-  );
+  const createdIdentifiers: string[] = [];
   for (const reminder of reminders.filter((item) => item.repeatDaily)) {
     const [hour, minute] = reminder.time.split(':').map(Number);
-    await Notifications.scheduleNotificationAsync({
-      content: {
-        title: `Medicine reminder: ${reminder.name}`,
-        body: `Time for ${reminder.dose}.`,
-        sound: true,
-        data: { mednotifyKind: 'daily-dose', reminderId: reminder.id },
-      },
-      trigger: {
-        type: Notifications.SchedulableTriggerInputTypes.DAILY,
-        hour,
-        minute,
-        ...(Platform.OS === 'android' ? { channelId: ANDROID_CHANNEL } : {}),
-      },
-    });
+    try {
+      const identifier = await Notifications.scheduleNotificationAsync({
+        content: {
+          title: `Medicine reminder: ${reminder.name}`,
+          body: `Time for ${reminder.dose}.`,
+          sound: true,
+          data: { mednotifyKind: 'daily-dose', reminderId: reminder.id },
+        },
+        trigger: {
+          type: Notifications.SchedulableTriggerInputTypes.DAILY,
+          hour,
+          minute,
+          ...(Platform.OS === 'android' ? { channelId: ANDROID_CHANNEL } : {}),
+        },
+      });
+      createdIdentifiers.push(identifier);
+    } catch (error: unknown) {
+      const cleanupResults = await Promise.allSettled(
+        createdIdentifiers.map((identifier) => Notifications.cancelScheduledNotificationAsync(identifier)),
+      );
+      const cleanupError = cleanupResults.find((result) => result.status === 'rejected');
+      const cleanupMessage = cleanupError?.status === 'rejected'
+        ? ` New reminder entries could not all be rolled back; duplicates may occur. ${errorMessage(cleanupError.reason)}`
+        : '';
+      throw new Error(
+        `Could not schedule the phone reminder for ${reminder.name}: ${errorMessage(error)}.${cleanupMessage}`,
+        { cause: error },
+      );
+    }
   }
+  const cleanupWarnings: string[] = [];
+  for (const notification of dailyReminders) {
+    try {
+      await Notifications.cancelScheduledNotificationAsync(notification.identifier);
+    } catch (error: unknown) {
+      cleanupWarnings.push(errorMessage(error, `Could not clear previous reminder ${notification.identifier}.`));
+    }
+  }
+  return cleanupWarnings;
 }
 
 const styles = StyleSheet.create({
@@ -1020,7 +1221,8 @@ const styles = StyleSheet.create({
   topIcon: { color: '#287f68', fontSize: 19 },
   helpButton: { width: 40, height: 40, borderRadius: 20, borderWidth: 1, borderColor: '#d9e3dd', alignItems: 'center', justifyContent: 'center' },
   helpText: { color: '#49615a', fontSize: 16, fontWeight: '700' },
-  scrollContent: { paddingHorizontal: 16, paddingTop: 16, paddingBottom: 18 },
+  mainScroll: { flex: 1 },
+  scrollContent: { paddingHorizontal: 16, paddingTop: 16, paddingBottom: 32 },
   page: { flex: 1 },
   eyebrow: { color: '#287f68', fontSize: 9, letterSpacing: 1.2, fontWeight: '700', marginBottom: 5 },
   pageTitle: { color: '#203b34', fontSize: 24, lineHeight: 30, fontWeight: '700' },
@@ -1094,7 +1296,7 @@ const styles = StyleSheet.create({
   tabIcon: { color: '#82908b', fontSize: 16 },
   tabLabel: { color: '#82908b', fontSize: 9, fontWeight: '600' },
   activeTabText: { color: '#287f68' },
-  toast: { position: 'absolute', bottom: 66, left: 14, right: 14, overflow: 'hidden', backgroundColor: '#263d36', color: '#fff', borderRadius: 10, paddingVertical: 10, paddingHorizontal: 12, fontSize: 11, lineHeight: 16 },
+  toast: { marginHorizontal: 14, marginTop: 6, marginBottom: 8, overflow: 'hidden', backgroundColor: '#263d36', color: '#fff', borderRadius: 10, paddingVertical: 10, paddingHorizontal: 12, fontSize: 11, lineHeight: 16 },
 });
 
 async function LinkingInitialUrl(handleUrl: (url: string | null) => Promise<void>) {
