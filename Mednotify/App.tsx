@@ -1488,7 +1488,7 @@ function ReminderHelpModal({
             <Text style={styles.bodyText}>Choose whether a medicine repeats daily when you add it. From Today, mark a dose taken or snooze it.</Text>
             <View style={styles.helpCallout}>
               <Text style={styles.helpCalloutTitle}>Timezone · {getTimeZoneInfo(timeZone).country}</Text>
-              <Text style={styles.bodyText}>Manila is UTC+8 and Dubai is UTC+4. A 9:00 AM Manila reminder converts to 5:00 AM Dubai so the reminder moment stays the same.</Text>
+              <Text style={styles.bodyText}>Choose from IANA time zones worldwide. Reminder times are converted to preserve the same moment; regions with daylight saving may have different offsets by date.</Text>
             </View>
             <Text style={styles.bodyText}>Phone reminders can arrive while MedNotify is closed when notifications are allowed. Android daily alarms follow your phone’s system timezone.</Text>
             <Text style={styles.bodyText}>Reminders are for personal tracking only. Always follow your healthcare provider’s instructions.</Text>
@@ -1528,7 +1528,11 @@ function TimeZonePickerModal({
               <Text style={styles.modalCloseText}>×</Text>
             </Pressable>
           </View>
-          <View style={styles.timeZoneOptions}>
+          <ScrollView
+            style={styles.timeZoneOptions}
+            contentContainerStyle={styles.timeZoneOptionsContent}
+            showsVerticalScrollIndicator
+          >
             {supportedTimeZones.map((zone) => (
               <Pressable
                 key={zone.id}
@@ -1544,8 +1548,8 @@ function TimeZonePickerModal({
                 <Text style={styles.timeZoneCheck}>{selectedTimeZone === zone.id ? '✓' : ''}</Text>
               </Pressable>
             ))}
-          </View>
-          <Text style={styles.timeZoneNote}>Times convert to preserve the same moment. Dubai is four hours behind the Philippines.</Text>
+          </ScrollView>
+          <Text style={styles.timeZoneNote}>Times convert to preserve the same moment. Daylight-saving changes can affect offsets.</Text>
         </View>
       </View>
     </Modal>
@@ -1854,7 +1858,8 @@ const styles = StyleSheet.create({
   helpCallout: { gap: 6, padding: 12, borderWidth: 1, borderColor: '#d6e8dc', borderRadius: 11, backgroundColor: '#edf6f0' },
   helpCalloutTitle: { color: '#1f5a45', fontSize: 12, fontWeight: '700' },
   infoModalActions: { marginTop: 10, borderTopWidth: 1, borderTopColor: '#e8eeea', paddingTop: 12 },
-  timeZoneOptions: { gap: 10, marginTop: 16 },
+  timeZoneOptions: { flexGrow: 0, flexShrink: 1, maxHeight: 420, marginTop: 16 },
+  timeZoneOptionsContent: { gap: 10 },
   timeZoneOption: { minHeight: 66, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12, paddingHorizontal: 13, borderWidth: 1, borderColor: '#e1e9e3', borderRadius: 11, backgroundColor: '#fff' },
   selectedTimeZoneOption: { borderColor: '#9cc9ad', backgroundColor: '#f0f7f2' },
   timeZoneOptionCopy: { flex: 1 },

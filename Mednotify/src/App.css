@@ -1506,7 +1506,7 @@ h1 {
 .help-modal-actions .secondary-button, .help-modal-actions .danger-button { min-height: 42px; padding: 0 15px; border-radius: 9px; font-size: 12px; font-weight: 700; }
 .danger-button { background: #b64e43; color: white; }
 .danger-button:hover { background: #9c3d34; }
-.timezone-options { display: grid; gap: 10px; padding: 20px 24px 8px; }
+.timezone-options { display: grid; flex: 0 1 auto; min-height: 0; max-height: min(58dvh, 470px); gap: 10px; overflow-y: auto; overscroll-behavior: contain; padding: 20px 24px 8px; }
 .timezone-option { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 66px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 11px; background: white; color: var(--ink); text-align: left; }
 .timezone-option:hover, .timezone-option.selected { border-color: #9cc9ad; background: #f0f7f2; }
 .timezone-option strong, .timezone-option small { display: block; }

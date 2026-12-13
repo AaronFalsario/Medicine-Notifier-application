@@ -26,7 +26,7 @@ The introduction is shown on the first launch of each installation and its compl
 
 ## Timezone settings
 
-Settings lets you choose Philippines time (Manila, UTC+8) or United Arab Emirates time (Dubai, UTC+4). The preference is saved to the signed-in account and shared by the browser and native app. Reminder times are stored relative to Manila; choosing Dubai converts the displayed time while preserving the same instant (for example, 9:00 AM Manila becomes 5:00 AM Dubai). Greetings and date-based tracking use the selected timezone. On Android, set the phone's system timezone to match the selected timezone so daily phone alarms arrive at the displayed time.
+Settings lets you choose from the IANA time zones supported by the runtime. The list uses `Intl.supportedValuesOf('timeZone')` when available, with maintained `@vvo/tzdb` names and country metadata (and its zone-name list when the runtime API is unavailable). `Intl.DateTimeFormat` validates zones and calculates date-specific offsets. The preference is saved to the signed-in account and shared by the browser and native app. Reminder times are stored relative to Manila and converted to preserve the same instant; daylight-saving offsets are calculated for the relevant date. Greetings and date-based tracking use the selected timezone. On Android, set the phone's system timezone to match the selected timezone so daily phone alarms arrive at the displayed time.
 
 ## Run the browser preview
 

@@ -888,7 +888,7 @@ function App() {
           </div>
           <div className="help-modal-content">
             <p>Choose whether each medicine repeats daily when you add it. You can mark a dose taken or snooze it from Today.</p>
-            <div className="help-callout"><strong>Timezone: {getTimeZoneInfo(selectedTimeZone).country}</strong><span>Manila is UTC+8 and Dubai is UTC+4. A 9:00 AM Manila reminder converts to 5:00 AM Dubai so the reminder moment stays the same.</span></div>
+            <div className="help-callout"><strong>Timezone: {getTimeZoneInfo(selectedTimeZone).country}</strong><span>Choose from IANA time zones worldwide. Reminder times are converted to preserve the same moment; regions with daylight saving may have different offsets by date.</span></div>
             <p>Browser reminders work while this tab is open. Native phone reminders can arrive while MedNotify is closed when notification permission is enabled.</p>
             <p>Reminders are for personal tracking only. Always follow your healthcare provider’s instructions.</p>
           </div>
@@ -906,7 +906,7 @@ function App() {
               <span><strong>{zone.country}</strong><small>{zone.label}</small></span><i>{selectedTimeZone === zone.id ? '✓' : ''}</i>
             </button>)}
           </div>
-          <p className="timezone-note">Reminder times are converted to preserve the same moment. Dubai is four hours behind the Philippines.</p>
+          <p className="timezone-note">Reminder times are converted to preserve the same moment, including date-specific daylight saving changes.</p>
         </section>
       </div>}
       {pendingRemoval && <div className="modal-backdrop help-backdrop" onClick={() => setPendingRemoval(null)}>
