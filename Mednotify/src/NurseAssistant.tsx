@@ -13,26 +13,53 @@ type NurseReminder = {
     lowStockThreshold: number;
 };
 
+const femaleVoice = /female|zira|aria|jenny|samantha|karen|moira|rosa|google us english/i;
+
 export const canSpeak = () => 'speechSynthesis' in window;
 
-// Common female voice names on Windows, Android, Apple and Chrome
-const femaleVoice = /female|zira|aria|jenny|samantha|karen|moira|rosa|google us english/i;
+// Load the voice list as soon as the app opens, so the first tap is ready
+if (canSpeak()) window.speechSynthesis.getVoices();
+
+let session = 0;
+let queue: SpeechSynthesisUtterance[] = []; // keeps speech from being dropped mid-answer
 
 export function speak(text: string, onDone?: () => void) {
     if (!canSpeak()) { onDone?.(); return; }
-    window.speechSynthesis.cancel();
-    const utterance = new SpeechSynthesisUtterance(text);
+    const synth = window.speechSynthesis;
+    if (synth.speaking || synth.pending) synth.cancel();
+    synth.resume();
+    const mySession = ++session;
+    const finish = () => { if (mySession === session) onDone?.(); };
 
-    const voice = window.speechSynthesis.getVoices()
-        .find((v) => v.lang.startsWith('en') && femaleVoice.test(v.name));
-    if (voice) utterance.voice = voice;
+    const female = synth.getVoices().filter((v) => v.lang.startsWith('en') && femaleVoice.test(v.name));
+    const voice = female.find((v) => v.localService) ?? female[0]; // device voices start faster
 
-    utterance.lang = voice?.lang ?? 'en-US';
-    utterance.pitch = 1.15; // a little higher
-    utterance.rate = 0.92; // slightly slower, easier to follow
-    utterance.onend = () => onDone?.();
-    utterance.onerror = () => onDone?.();
-    window.speechSynthesis.speak(utterance);
+    // Make the text sound natural
+    const clean = text
+        .replace(/·/g, ',')
+        .replace(/tablets\/capsules/g, 'tablets or capsules')
+        .replace(/\b0(\d:)/g, '$1');
+    const sentences = clean.match(/.+?(?:[.!?](?=\s|$)|$)/g) ?? [clean];
+
+    // Join short sentences so there are fewer pauses between them
+    const chunks: string[] = [];
+    for (const sentence of sentences) {
+        const last = chunks.length - 1;
+        if (last >= 0 && chunks[last].length + sentence.length <= 180) chunks[last] += sentence;
+        else chunks.push(sentence);
+    }
+
+    queue = chunks.map((chunk) => {
+        const utterance = new SpeechSynthesisUtterance(chunk.trim());
+        if (voice) utterance.voice = voice;
+        utterance.lang = voice?.lang ?? 'en-US';
+        utterance.pitch = 1.15;
+        utterance.rate = 1.1; // raise to talk faster, lower to talk slower
+        utterance.onerror = finish;
+        return utterance;
+    });
+    queue[queue.length - 1].onend = finish;
+    queue.forEach((utterance) => synth.speak(utterance));
 }
 
 const minutesOfDay = (r: NurseReminder) => {
@@ -47,11 +74,8 @@ export default function NurseAssistant({ name, reminders }: { name: string; remi
     const [message, setMessage] = useState(`Hi ${name}, I'm your MedNotify nurse. Tap a question and I'll answer.`);
     const [talking, setTalking] = useState(false);
 
-    useEffect(() => {
-        // Ask for the voice list early so it is ready on the first tap
-        if (canSpeak()) window.speechSynthesis.getVoices();
-        return () => { if (canSpeak()) window.speechSynthesis.cancel(); };
-    }, []);
+    // Stop talking when you leave the page
+    useEffect(() => () => { if (canSpeak()) window.speechSynthesis.cancel(); }, []);
 
     const say = (text: string) => {
         setMessage(text);
