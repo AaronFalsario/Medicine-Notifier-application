@@ -21,11 +21,25 @@
       "adaptiveIcon": {
         "foregroundImage": "./src/assets/mednotify-adaptive-icon.png",
         "backgroundColor": "#287f68"
-      }
+      },
+      "permissions": [
+        "android.permission.POST_NOTIFICATIONS",
+        "android.permission.RECEIVE_BOOT_COMPLETED",
+        "android.permission.SCHEDULE_EXACT_ALARM"
+      ]
     },
     "plugins": [
       "expo-notifications",
-      "@react-native-community/datetimepicker"
+      "@react-native-community/datetimepicker",
+      [
+        "expo-splash-screen",
+        {
+          "image": "./src/assets/mednotify-icon.png",
+          "imageWidth": 180,
+          "resizeMode": "contain",
+          "backgroundColor": "#f5f8f5"
+        }
+      ]
     ],
     "extra": {
       "eas": {

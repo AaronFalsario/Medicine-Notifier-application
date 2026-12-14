@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { type ComponentProps, useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Animated,
@@ -16,14 +16,18 @@ import {
   View,
 } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
+import { Ionicons } from '@expo/vector-icons';
 import * as Notifications from 'expo-notifications';
 import * as Application from 'expo-application';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import type { User } from '@supabase/supabase-js';
 import AddReminderModal from './src/native/AddReminderModal';
 import AuthScreen, { type AuthView } from './src/native/AuthScreen';
+import EmergencyCard from './src/native/EmergencyCard';
 import { getErrorMessage } from './src/native/errors';
+import NurseAssistant from './src/native/NurseAssistant';
 import OnboardingScreen from './src/native/OnboardingScreen';
+import { speakText } from './src/native/speech';
 import {
   formatReminderTime,
   isDoseLogRow,
@@ -47,7 +51,7 @@ import {
   type TimeZoneId,
 } from './src/timezones';
 
-type Section = 'overview' | 'medicines' | 'history' | 'settings' | 'help';
+type Section = 'overview' | 'medicines' | 'history' | 'nurse' | 'emergency' | 'settings' | 'help';
 
 const ANDROID_CHANNEL = 'medication-reminders';
 const RESET_REDIRECT_URL = 'mednotify://reset-password';
@@ -167,6 +171,17 @@ export default function App() {
     return () => {
       active = false;
     };
+  }, []);
+
+  useEffect(() => {
+    const subscription = Notifications.addNotificationReceivedListener((notification) => {
+      const content = notification.request.content;
+      const kind = content.data?.mednotifyKind;
+      if (kind !== 'daily-dose' && kind !== 'snooze') return;
+      const spoken = [content.title, content.body].filter(Boolean).join('. ');
+      if (spoken) speakText(spoken);
+    });
+    return () => subscription.remove();
   }, []);
 
   const loadReminders = useCallback(async (userId: string) => {
@@ -623,6 +638,17 @@ export default function App() {
       return false;
     }
 
+    if (Platform.OS === 'android') {
+      try {
+        const exact = await Notifications.getExactAlarmPermissionsAsync();
+        if (!exact.granted && exact.canAskAgain) {
+          await Notifications.requestExactAlarmPermissionsAsync();
+        }
+      } catch {
+        // Ignore if exact alarm permission prompt is unsupported in the current runtime.
+      }
+    }
+
     notificationSyncVersion.current += 1;
     await notificationSyncQueue.current;
     const cleanupWarnings = await syncDailyNotifications(scheduledReminders, timeZone);
@@ -819,11 +845,12 @@ export default function App() {
           <Brand />
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel="Enable notifications"
-            onPress={() => void enableNotifications().catch((error: unknown) => showNotice(errorMessage(error)))}
-            style={styles.topIconButton}
+            accessibilityLabel={notificationsEnabled ? 'Pause notifications' : 'Enable notifications'}
+            onPress={() => updateNotificationPreference(!notificationsEnabled)}
+            style={[styles.topIconButton, !notificationsEnabled && styles.topIconButtonMuted]}
           >
-            <Text style={styles.topIcon}>♧</Text>
+            <BellIcon enabled={notificationsEnabled} />
+            {notificationsEnabled ? <View style={styles.topIconDot} /> : null}
           </Pressable>
           <Pressable
             accessibilityRole="button"
@@ -870,6 +897,20 @@ export default function App() {
               timeZone={selectedTimeZone}
             />
           )}
+          {activeSection === 'nurse' && (
+            <NurseAssistant
+              name={displayName}
+              reminders={reminders}
+              timeZone={selectedTimeZone}
+            />
+          )}
+          {activeSection === 'emergency' && (
+            <EmergencyCard
+              key={user.id}
+              userId={user.id}
+              medicines={reminders.map((reminder) => `${reminder.name} (${reminder.dose})`)}
+            />
+          )}
           {activeSection === 'settings' && (
             <Settings
               name={displayName}
@@ -897,10 +938,12 @@ export default function App() {
 
         {notice ? <Text accessibilityRole="alert" style={styles.toast}>{notice}</Text> : null}
         <View style={styles.tabBar}>
-          <TabButton label="Today" icon="⌂" active={activeSection === 'overview'} onPress={() => setActiveSection('overview')} />
-          <TabButton label="Medicines" icon="✚" active={activeSection === 'medicines'} onPress={() => setActiveSection('medicines')} />
-          <TabButton label="History" icon="◷" active={activeSection === 'history'} onPress={() => setActiveSection('history')} />
-          <TabButton label="Settings" icon="⚙" active={activeSection === 'settings' || activeSection === 'help'} onPress={() => setActiveSection('settings')} />
+          <TabButton label="Today" icon="home-outline" activeIcon="home" active={activeSection === 'overview'} onPress={() => setActiveSection('overview')} />
+          <TabButton label="Meds" accessibilityLabel="Medicines" icon="medkit-outline" activeIcon="medkit" active={activeSection === 'medicines'} onPress={() => setActiveSection('medicines')} />
+          <TabButton label="History" icon="time-outline" activeIcon="time" iconSize={22} active={activeSection === 'history'} onPress={() => setActiveSection('history')} />
+          <TabButton label="Nurse" icon="chatbubbles-outline" activeIcon="chatbubbles" active={activeSection === 'nurse'} onPress={() => setActiveSection('nurse')} />
+          <TabButton label="SOS" icon="call-outline" activeIcon="call" active={activeSection === 'emergency'} onPress={() => setActiveSection('emergency')} />
+          <TabButton label="Settings" icon="settings-outline" activeIcon="settings" active={activeSection === 'settings' || activeSection === 'help'} onPress={() => setActiveSection('settings')} />
         </View>
 
         <AddReminderModal
@@ -1044,7 +1087,9 @@ function Overview({
       ) : (
         filteredReminders.map((reminder) => (
           <View key={reminder.id} style={styles.medicineCard}>
-            <View style={styles.medicineIcon}><Text style={styles.medicineIconText}>✚</Text></View>
+            <View style={styles.medicineIcon}>
+              <Ionicons name="medical" size={17} color="#287f68" />
+            </View>
             <View style={styles.medicineDetails}>
               <Text numberOfLines={1} style={styles.medicineName}>{reminder.name}</Text>
               <Text numberOfLines={1} style={styles.medicineDose}>{reminder.dose}</Text>
@@ -1183,7 +1228,9 @@ function MedicineLibrary({
         filteredReminders.map((reminder) => (
           <View key={reminder.id} style={styles.libraryCard}>
             <View style={styles.libraryCardTop}>
-              <View style={styles.medicineIcon}><Text style={styles.medicineIconText}>✚</Text></View>
+              <View style={styles.medicineIcon}>
+                <Ionicons name="medical" size={17} color="#287f68" />
+              </View>
               <View style={styles.libraryCardDetails}>
                 <Text numberOfLines={1} style={styles.medicineName}>{reminder.name}</Text>
                 <Text style={styles.medicineDose}>{reminder.dose}</Text>
@@ -1308,7 +1355,7 @@ function History({
             ))
           : (
             <View style={styles.emptyCard}>
-              <Text style={styles.emptyIcon}>◷</Text>
+              <Ionicons name="time-outline" size={26} color="#73a592" style={styles.emptyIcon} />
               <Text style={styles.bodyText}>Mark a scheduled medicine as taken to start your history.</Text>
             </View>
           )}
@@ -1389,11 +1436,11 @@ function Settings({
         <Text style={styles.bodyText}>MedNotify helps you keep track of your routine. It does not replace medical advice or your prescribed instructions.</Text>
         <Pressable accessibilityRole="button" onPress={onShowHelp} style={styles.settingAction}>
           <Text style={styles.settingActionText}>How reminders work</Text>
-          <Text style={styles.settingArrow}>›</Text>
+          <Ionicons name="chevron-forward" size={16} color="#82908b" />
         </Pressable>
         <Pressable accessibilityRole="button" onPress={onOpenHelpPage} style={styles.settingAction}>
           <Text style={styles.settingActionText}>Open Help &amp; Safety</Text>
-          <Text style={styles.settingArrow}>›</Text>
+          <Ionicons name="chevron-forward" size={16} color="#82908b" />
         </Pressable>
       </View>
       <View style={styles.settingsCard}>
@@ -1441,7 +1488,7 @@ function HelpSafetyPage({
         <Text style={styles.bodyText}>For example, 9:00 AM in Manila is 5:00 AM in Dubai (UTC+4).</Text>
         <Pressable accessibilityRole="button" onPress={onChangeTimeZone} style={styles.settingAction}>
           <Text style={styles.settingActionText}>Change timezone · {getTimeZoneInfo(timeZone).country}</Text>
-          <Text style={styles.settingArrow}>›</Text>
+          <Ionicons name="chevron-forward" size={16} color="#82908b" />
         </Pressable>
       </View>
       <View style={styles.helpSectionCard}>
@@ -1449,7 +1496,7 @@ function HelpSafetyPage({
         <Text style={styles.bodyText}>Phone reminders need notification permission. Android uses the phone’s system timezone for its daily alarms, so keep it aligned with your selected timezone.</Text>
         <Pressable accessibilityRole="button" onPress={onShowHelp} style={styles.settingAction}>
           <Text style={styles.settingActionText}>How reminders work</Text>
-          <Text style={styles.settingArrow}>›</Text>
+          <Ionicons name="chevron-forward" size={16} color="#82908b" />
         </Pressable>
       </View>
       <View style={styles.helpSectionCard}>
@@ -1637,26 +1684,50 @@ function AppLoadingScreen() {
   );
 }
 
+type TabIconName = ComponentProps<typeof Ionicons>['name'];
+
+function BellIcon({ enabled }: { enabled: boolean }) {
+  return (
+    <Ionicons
+      name={enabled ? 'notifications' : 'notifications-off-outline'}
+      size={20}
+      color={enabled ? '#287f68' : '#71817c'}
+    />
+  );
+}
+
 function TabButton({
   label,
+  accessibilityLabel,
   icon,
+  activeIcon,
+  iconSize = 20,
   active,
   onPress,
 }: {
   label: string;
-  icon: string;
+  accessibilityLabel?: string;
+  icon: TabIconName;
+  activeIcon: TabIconName;
+  iconSize?: number;
   active: boolean;
   onPress: () => void;
 }) {
   return (
     <Pressable
       accessibilityRole="button"
+      accessibilityLabel={accessibilityLabel ?? label}
       accessibilityState={{ selected: active }}
       onPress={onPress}
       style={[styles.tabButton, active && styles.tabButtonActive]}
     >
-      <View style={[styles.tabIconWrap, active && styles.activeTabIconWrap]}>
-        <Text style={[styles.tabIcon, active && styles.activeTabText]}>{icon}</Text>
+      <View style={styles.tabIconBox}>
+        <Ionicons
+          name={active ? activeIcon : icon}
+          size={iconSize}
+          color={active ? '#287f68' : '#7c8b85'}
+          allowFontScaling={false}
+        />
       </View>
       <Text numberOfLines={1} style={[styles.tabLabel, active && styles.activeTabText]}>{label}</Text>
     </Pressable>
@@ -1743,7 +1814,8 @@ const styles = StyleSheet.create({
   brandText: { color: '#1e3933', fontSize: 18, fontWeight: '700', marginLeft: 8 },
   brandAccent: { color: '#287f68' },
   topIconButton: { width: 42, height: 42, borderRadius: 12, backgroundColor: '#eaf3ed', alignItems: 'center', justifyContent: 'center', marginRight: 8 },
-  topIcon: { color: '#287f68', fontSize: 19 },
+  topIconButtonMuted: { backgroundColor: '#f0f4f1' },
+  topIconDot: { position: 'absolute', top: 8, right: 8, width: 7, height: 7, borderRadius: 4, backgroundColor: '#287f68' },
   helpButton: { width: 40, height: 40, borderRadius: 20, borderWidth: 1, borderColor: '#d9e3dd', alignItems: 'center', justifyContent: 'center' },
   helpText: { color: '#49615a', fontSize: 16, fontWeight: '700' },
   mainScroll: { flex: 1 },
@@ -1774,12 +1846,11 @@ const styles = StyleSheet.create({
   searchInput: { minHeight: 42, borderWidth: 1, borderColor: '#dce6e1', borderRadius: 10, backgroundColor: '#fff', paddingHorizontal: 12, color: '#21312f', fontSize: 13, marginBottom: 10 },
   listLoading: { marginVertical: 24 },
   emptyCard: { alignItems: 'center', padding: 16, backgroundColor: '#fff', borderRadius: 14, borderWidth: 1, borderColor: '#e8eeea' },
-  emptyIcon: { color: '#73a592', fontSize: 26, marginBottom: 5 },
+  emptyIcon: { marginBottom: 6 },
   primaryButton: { alignSelf: 'stretch', minHeight: 44, borderRadius: 10, backgroundColor: '#287f68', alignItems: 'center', justifyContent: 'center', marginTop: 12, paddingHorizontal: 12 },
   primaryButtonText: { color: '#fff', fontSize: 12, fontWeight: '700' },
   medicineCard: { flexDirection: 'row', alignItems: 'center', backgroundColor: '#fff', borderRadius: 12, padding: 10, marginBottom: 8, borderWidth: 1, borderColor: '#e8eeea' },
   medicineIcon: { width: 34, height: 34, borderRadius: 11, backgroundColor: '#e7f3ed', alignItems: 'center', justifyContent: 'center' },
-  medicineIconText: { color: '#287f68', fontSize: 17 },
   medicineDetails: { flex: 1, marginLeft: 8 },
   medicineName: { color: '#263d36', fontSize: 13, fontWeight: '700' },
   medicineDose: { color: '#82908b', fontSize: 10, marginTop: 2 },
@@ -1841,7 +1912,6 @@ const styles = StyleSheet.create({
   settingCopy: { flex: 1 },
   settingAction: { minHeight: 42, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 8, borderTopWidth: 1, borderTopColor: '#edf1ee' },
   settingActionText: { color: '#287f68', fontSize: 11, fontWeight: '700' },
-  settingArrow: { color: '#82908b', fontSize: 23 },
   settingsHint: { color: '#82908b', fontSize: 9, lineHeight: 14, marginTop: 5 },
   changeTimeZoneButton: { minHeight: 36, justifyContent: 'center', paddingHorizontal: 10, borderWidth: 1, borderColor: '#dce6e1', borderRadius: 9 },
   pageBackButton: { minHeight: 34, justifyContent: 'center', alignSelf: 'flex-start', marginBottom: 8 },
@@ -1873,14 +1943,12 @@ const styles = StyleSheet.create({
   aboutMark: { width: 34, height: 34, borderRadius: 11, backgroundColor: '#e7f3ed', color: '#287f68', textAlign: 'center', textAlignVertical: 'center', overflow: 'hidden', fontSize: 23, fontWeight: '500' },
   secondaryButton: { minHeight: 42, borderWidth: 1, borderColor: '#dce6e1', borderRadius: 10, alignItems: 'center', justifyContent: 'center', marginTop: 12 },
   secondaryButtonText: { color: '#536a63', fontSize: 12, fontWeight: '700' },
-  tabBar: { minHeight: 66, flexDirection: 'row', alignItems: 'center', marginHorizontal: 12, marginBottom: 4, paddingHorizontal: 5, borderWidth: 1, borderColor: '#e5ece8', borderRadius: 22, backgroundColor: '#fff', shadowColor: '#24483a', shadowOpacity: 0.08, shadowRadius: 14, shadowOffset: { width: 0, height: 4 }, elevation: 3 },
-  tabButton: { flex: 1, minWidth: 0, minHeight: 54, alignItems: 'center', justifyContent: 'center', gap: 2, borderRadius: 16 },
-  tabButtonActive: { backgroundColor: '#edf6f0' },
-  tabIconWrap: { width: 32, height: 32, alignItems: 'center', justifyContent: 'center', borderRadius: 16 },
-  activeTabIconWrap: { backgroundColor: '#d8eddf' },
-  tabIcon: { color: '#82908b', fontSize: 16 },
-  tabLabel: { color: '#82908b', fontSize: 9, fontWeight: '600' },
-  activeTabText: { color: '#287f68' },
+  tabBar: { minHeight: 66, flexDirection: 'row', alignItems: 'center', marginHorizontal: 12, marginBottom: 4, paddingHorizontal: 6, gap: 2, borderWidth: 1, borderColor: '#e5ece8', borderRadius: 22, backgroundColor: '#fff', shadowColor: '#24483a', shadowOpacity: 0.08, shadowRadius: 14, shadowOffset: { width: 0, height: 4 }, elevation: 3 },
+  tabButton: { flex: 1, minWidth: 0, minHeight: 52, alignItems: 'center', justifyContent: 'center', gap: 4, paddingVertical: 6, paddingHorizontal: 2, borderRadius: 18 },
+  tabButtonActive: { backgroundColor: '#f0f7f3' },
+  tabIconBox: { width: 24, height: 24, alignItems: 'center', justifyContent: 'center' },
+  tabLabel: { color: '#7c8b85', fontSize: 9.5, fontWeight: '600' },
+  activeTabText: { color: '#287f68', fontWeight: '700' },
   toast: { marginHorizontal: 14, marginTop: 6, marginBottom: 8, overflow: 'hidden', backgroundColor: '#263d36', color: '#fff', borderRadius: 10, paddingVertical: 10, paddingHorizontal: 12, fontSize: 11, lineHeight: 16 },
 });
 

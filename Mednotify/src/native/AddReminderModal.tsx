@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import DateTimePicker from '@react-native-community/datetimepicker';
+import { Ionicons } from '@expo/vector-icons';
 import {
   KeyboardAvoidingView,
   Modal,
@@ -295,7 +296,7 @@ export default function AddReminderModal({ visible, timeZoneLabel, onClose, onSa
                 style={({ pressed }) => [styles.timeCard, pressed && styles.pressed]}
               >
                 <View style={styles.timeIcon}>
-                  <Text style={styles.timeIconText}>◷</Text>
+                  <Ionicons name="time-outline" size={20} color="#287f68" />
                 </View>
                 <View style={styles.timeCopy}>
                   <Text style={styles.timeCaption}>PHONE REMINDER</Text>
@@ -407,7 +408,6 @@ const styles = StyleSheet.create({
   noMatches: { color: '#788985', fontSize: 12, padding: 12 },
   timeCard: { minHeight: 68, flexDirection: 'row', alignItems: 'center', backgroundColor: '#fff', borderWidth: 1, borderColor: '#dce6e1', borderRadius: 13, paddingHorizontal: 11, paddingVertical: 9 },
   timeIcon: { width: 40, height: 40, borderRadius: 12, alignItems: 'center', justifyContent: 'center', backgroundColor: '#e7f3ed' },
-  timeIconText: { color: '#287f68', fontSize: 24 },
   timeCopy: { flex: 1, marginLeft: 10 },
   timeCaption: { color: '#71817c', fontSize: 8, letterSpacing: 0.9, fontWeight: '700' },
   timeSummary: { color: '#536a63', fontSize: 11, marginTop: 4 },
