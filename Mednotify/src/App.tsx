@@ -3,6 +3,8 @@ import type { User } from '@supabase/supabase-js';
 import './App.css';
 import Intro from './Intro';
 import Login from './log';
+import NurseAssistant, { speak } from './NurseAssistant';
+import EmergencyCard from './EmergencyCard';
 import ResetPassword from './pass';
 import { medicineOptions } from './data/medicineOptions';
 import { getErrorMessage } from './errors';
@@ -37,6 +39,26 @@ type Reminder = {
   lastTakenOn: string | null;
   status: 'upcoming' | 'due' | 'taken';
 };
+
+// --- SVG ICON COMPONENT ---
+const BellIcon = ({ enabled }: { enabled: boolean }) => (
+  <svg
+    width="20"
+    height="20"
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="2"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    aria-hidden="true"
+  >
+    <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9" />
+    <path d="M13.73 21a2 2 0 0 1-3.46 0" />
+    {!enabled && <line x1="1" y1="1" x2="23" y2="23" stroke="currentColor" strokeWidth="2" />}
+  </svg>
+);
+// ---------------------------
 
 const localDateKey = (date = new Date(), timeZone: TimeZoneId = DEFAULT_TIME_ZONE) => dateKeyInTimeZone(date, timeZone);
 
@@ -126,7 +148,7 @@ function App() {
   const [addError, setAddError] = useState('');
   const [isSavingReminder, setIsSavingReminder] = useState(false);
   const [activeTab, setActiveTab] = useState('Today');
-  const [activeSection, setActiveSection] = useState<'overview' | 'medicines' | 'history' | 'settings' | 'help'>('overview');
+  const [activeSection, setActiveSection] = useState<'overview' | 'medicines' | 'history' | 'settings' | 'help' | 'nurse' | 'emergency'>('overview');
   const [libraryQuery, setLibraryQuery] = useState('');
   const [isHelpModalOpen, setIsHelpModalOpen] = useState(false);
   const [isTimeZoneModalOpen, setIsTimeZoneModalOpen] = useState(false);
@@ -142,10 +164,10 @@ function App() {
   const reminders = useMemo(
     () => currentUser && scheduleState?.userId === currentUser.id
       ? scheduleState.reminders.map((reminder) => (
-          reminder.status === 'taken' && reminder.lastTakenOn !== localToday
-            ? { ...reminder, status: 'upcoming' as const }
-            : reminder
-        ))
+        reminder.status === 'taken' && reminder.lastTakenOn !== localToday
+          ? { ...reminder, status: 'upcoming' as const }
+          : reminder
+      ))
       : [],
     [currentUser, localToday, scheduleState]
   );
@@ -280,6 +302,7 @@ function App() {
           localStorage.setItem(notificationKey, 'true');
           const message = `${reminder.name} · ${reminder.dose} is due at ${reminder.time} ${reminder.period}.`;
           setNotice(`Reminder: ${message}`);
+          speak(`Reminder. ${message}`);
           if ('Notification' in window && Notification.permission === 'granted') new Notification('Medicine reminder', { body: message, icon: '/favicon.svg' });
         }
       });
@@ -337,11 +360,11 @@ function App() {
 
     setScheduleState((current) => current?.userId === currentUser.id
       ? {
-          ...current,
-          reminders: current.reminders.map((reminder) => (reminder.id === id
-            ? { ...reminder, status, lastTakenOn: status === 'taken' ? localDateKey(new Date(), selectedTimeZone) : null }
-            : reminder)),
-        }
+        ...current,
+        reminders: current.reminders.map((reminder) => (reminder.id === id
+          ? { ...reminder, status, lastTakenOn: status === 'taken' ? localDateKey(new Date(), selectedTimeZone) : null }
+          : reminder)),
+      }
       : current);
     setNotice(status === 'taken' ? 'Marked as taken. Nice work.' : 'Dose status updated.');
     window.setTimeout(() => setNotice(''), 2600);
@@ -541,18 +564,18 @@ function App() {
     const previousTimeZone = selectedTimeZone;
     setScheduleState((current) => current && current.userId === currentUser?.id
       ? {
-          ...current,
-          reminders: current.reminders.map((reminder) => {
-            const clockTime = to24HourTime(Number(reminder.time.split(':')[0]), Number(reminder.time.split(':')[1]), reminder.period);
-            const converted = convertClockTime(clockTime, previousTimeZone, timeZone);
-            const [hour, minute] = converted.split(':').map(Number);
-            return {
-              ...reminder,
-              time: `${String(hour % 12 || 12).padStart(2, '0')}:${String(minute).padStart(2, '0')}`,
-              period: hour >= 12 ? 'PM' : 'AM',
-            };
-          }),
-        }
+        ...current,
+        reminders: current.reminders.map((reminder) => {
+          const clockTime = to24HourTime(Number(reminder.time.split(':')[0]), Number(reminder.time.split(':')[1]), reminder.period);
+          const converted = convertClockTime(clockTime, previousTimeZone, timeZone);
+          const [hour, minute] = converted.split(':').map(Number);
+          return {
+            ...reminder,
+            time: `${String(hour % 12 || 12).padStart(2, '0')}:${String(minute).padStart(2, '0')}`,
+            period: hour >= 12 ? 'PM' : 'AM',
+          };
+        }),
+      }
       : current);
     setSelectedTimeZone(timeZone);
     setLocalToday(localDateKey(clockNow, timeZone));
@@ -609,8 +632,7 @@ function App() {
   if (!currentUser) {
     return <Login onLogin={login} onCreateAccount={createAccount} onForgotPassword={() => setAuthView('reset')} />;
   }
-
-  return (
+    return (
     <div className="app-shell">
       <aside className="sidebar">
         <div className="brand">
@@ -627,6 +649,12 @@ function App() {
           </button>
           <button className={`nav-item ${activeSection === 'history' ? 'active' : ''}`} onClick={() => setActiveSection('history')}>
             <span>◷</span> History
+          </button>
+          <button className={`nav-item ${activeSection === 'nurse' ? 'active' : ''}`} onClick={() => setActiveSection('nurse')}>
+            <span>☺</span> Nurse
+          </button>
+          <button className={`nav-item ${activeSection === 'emergency' ? 'active' : ''}`} onClick={() => setActiveSection('emergency')}>
+            <span>☎</span> SOS
           </button>
           <button className={`nav-item ${activeSection === 'settings' || activeSection === 'help' ? 'active' : ''}`} onClick={() => setActiveSection('settings')}>
             <span>⚙</span> Settings
@@ -649,15 +677,22 @@ function App() {
             <span>med<span>notify</span></span>
           </div>
           <div className="top-actions">
-            <button className="icon-button" aria-label="Enable notifications" onClick={() => {
-              void enableNotifications().catch((error: unknown) => setNotice(`Could not enable notifications: ${getErrorMessage(error)}`));
-            }}>
-              ♧<i />
+            <button
+              className="icon-button"
+              aria-label="Toggle notifications"
+              onClick={() => {
+                void enableNotifications().catch((error: unknown) => setNotice(`Could not enable notifications: ${getErrorMessage(error)}`));
+              }}
+            >
+              <BellIcon enabled={notificationsEnabled} />
+              {notificationsEnabled && <i />}
             </button>
             <button className="help-button" onClick={showHelp} aria-label="Help">?</button>
           </div>
         </header>
         <section className="content-wrap">
+          {activeSection === 'nurse' && <NurseAssistant name={displayName.split(' ')[0]} reminders={reminders} />}
+          {activeSection === 'emergency' && <EmergencyCard key={currentUser.id} userId={currentUser.id} medicines={reminders.map((r) => `${r.name} (${r.dose})`)} />}
           {activeSection === 'settings' && <div className="settings-view">
             <p className="eyebrow">Preferences</p>
             <h1>Settings</h1>
@@ -765,111 +800,111 @@ function App() {
             </article>
           </div>}
           {activeSection === 'overview' && <>
-          <div className="page-heading">
-            <div>
-              <p className="eyebrow">{formatDateInTimeZone(clockNow, selectedTimeZone)}</p>
-              <h1>{greetingForTimeZone(clockNow, selectedTimeZone)}, {displayName.split(' ')[0]}</h1>
-              <p className="subheading">Stay on track, one dose at a time.</p>
-            </div>
-            <button className="primary-button" onClick={openAddModal}>
-              <b>+</b> Add medicine
-            </button>
-          </div>
-
-          <div className="summary-grid">
-            <div className="progress-card">
+            <div className="page-heading">
               <div>
-                <p className="eyebrow">Today's progress</p>
-                <h2>
-                  {takenCount} <span>of {reminders.length} doses taken</span>
-                </h2>
+                <p className="eyebrow">{formatDateInTimeZone(clockNow, selectedTimeZone)}</p>
+                <h1>{greetingForTimeZone(clockNow, selectedTimeZone)}, {displayName.split(' ')[0]}</h1>
+                <p className="subheading">Stay on track, one dose at a time.</p>
               </div>
-              <div
-                className="progress-ring"
-                style={{ '--progress': `${progress * 3.6}deg` } as React.CSSProperties}
-              >
-                <strong>{progress}%</strong>
-                <small>complete</small>
-              </div>
+              <button className="primary-button" onClick={openAddModal}>
+                <b>+</b> Add medicine
+              </button>
             </div>
-            <div className="next-card">
-              <div className="next-icon">◷</div>
-              <div>
-                <p className="eyebrow">Up next</p>
-                <h2>{nextReminder ? nextReminder.name : 'All caught up'}</h2>
-                <p>
-                  {nextReminder
-                    ? `${nextReminder.time} ${nextReminder.period} · ${nextReminder.dose}`
-                    : 'You have taken every dose today.'}
-                </p>
-              </div>
-              <span className="next-arrow">›</span>
-            </div>
-          </div>
 
-          <div className="section-heading">
-            <div>
-              <h2>Your medicines</h2>
-              <p>Keep your daily routine close at hand.</p>
-            </div>
-            <div className="tabs">
-              {['Today', 'All medicines'].map((tab) => (
-                <button
-                  key={tab}
-                  className={activeTab === tab ? 'selected' : ''}
-                  onClick={() => setActiveTab(tab)}
+            <div className="summary-grid">
+              <div className="progress-card">
+                <div>
+                  <p className="eyebrow">Today's progress</p>
+                  <h2>
+                    {takenCount} <span>of {reminders.length} doses taken</span>
+                  </h2>
+                </div>
+                <div
+                  className="progress-ring"
+                  style={{ '--progress': `${progress * 3.6}deg` } as React.CSSProperties}
                 >
-                  {tab}
-                </button>
+                  <strong>{progress}%</strong>
+                  <small>complete</small>
+                </div>
+              </div>
+              <div className="next-card">
+                <div className="next-icon">◷</div>
+                <div>
+                  <p className="eyebrow">Up next</p>
+                  <h2>{nextReminder ? nextReminder.name : 'All caught up'}</h2>
+                  <p>
+                    {nextReminder
+                      ? `${nextReminder.time} ${nextReminder.period} · ${nextReminder.dose}`
+                      : 'You have taken every dose today.'}
+                  </p>
+                </div>
+                <span className="next-arrow">›</span>
+              </div>
+            </div>
+
+            <div className="section-heading">
+              <div>
+                <h2>Your medicines</h2>
+                <p>Keep your daily routine close at hand.</p>
+              </div>
+              <div className="tabs">
+                {['Today', 'All medicines'].map((tab) => (
+                  <button
+                    key={tab}
+                    className={activeTab === tab ? 'selected' : ''}
+                    onClick={() => setActiveTab(tab)}
+                  >
+                    {tab}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="medicine-list">
+              {isLoadingReminders ? <div className="empty-state"><div className="empty-icon">◷</div><h3>Loading your schedule</h3><p>Syncing your medicines from Supabase.</p></div> : scheduleError ? <div className="empty-state"><div className="empty-icon">!</div><h3>Could not load your schedule</h3><p>{scheduleError}</p></div> : visibleReminders.length === 0 ? <div className="empty-state"><div className="empty-icon">+</div><h3>Your schedule is ready to begin</h3><p>Add your first medicine and choose when you want to be reminded.</p><button className="primary-button" onClick={openAddModal}><b>+</b> Add your first medicine</button></div> : visibleReminders.map((reminder) => (
+                <article className={`medicine-row ${reminder.status}`} key={reminder.id}>
+                  <div className={`medicine-icon ${reminder.color}`}>✚</div>
+                  <div className="medicine-info">
+                    <h3>{reminder.name}</h3>
+                    <p>{reminder.dose}</p>
+                    {reminder.instructions && <p className="medicine-extra">{reminder.instructions}</p>}
+                    {reminder.stockRemaining !== null && (
+                      <p className={`medicine-extra${reminder.stockRemaining <= reminder.lowStockThreshold ? ' low-stock-note' : ''}`}>
+                        {reminder.stockRemaining} {reminder.stockUnit} left
+                      </p>
+                    )}
+                  </div>
+                  <div className="medicine-time">
+                    <strong>{reminder.time}</strong>
+                    <span>{reminder.period}</span>
+                    <span className="repeat-note">{reminder.repeatDaily ? 'Repeats daily' : 'Daily repeat off'}</span>
+                  </div>
+                  <div className={`status-pill ${reminder.status}`}>
+                    {reminder.status === 'taken' ? 'Taken' : reminder.status === 'due' ? 'Due now' : 'Upcoming'}
+                  </div>
+                  {reminder.status !== 'taken' ? (
+                    <div className="row-actions">
+                      <button className="snooze" onClick={() => updateStatus(reminder.id, 'upcoming')}>
+                        Snooze
+                      </button>
+                      <button className="take-button" onClick={() => updateStatus(reminder.id, 'taken')}>
+                        Mark taken
+                      </button>
+                    </div>
+                  ) : (
+                    <button className="undo-button" onClick={() => updateStatus(reminder.id, 'upcoming')}>
+                      Undo
+                    </button>
+                  )}
+                  <button className="delete-button" aria-label={`Remove ${reminder.name}`} onClick={() => setPendingRemoval(reminder)}>×</button>
+                </article>
               ))}
             </div>
-          </div>
 
-          <div className="medicine-list">
-            {isLoadingReminders ? <div className="empty-state"><div className="empty-icon">◷</div><h3>Loading your schedule</h3><p>Syncing your medicines from Supabase.</p></div> : scheduleError ? <div className="empty-state"><div className="empty-icon">!</div><h3>Could not load your schedule</h3><p>{scheduleError}</p></div> : visibleReminders.length === 0 ? <div className="empty-state"><div className="empty-icon">+</div><h3>Your schedule is ready to begin</h3><p>Add your first medicine and choose when you want to be reminded.</p><button className="primary-button" onClick={openAddModal}><b>+</b> Add your first medicine</button></div> : visibleReminders.map((reminder) => (
-              <article className={`medicine-row ${reminder.status}`} key={reminder.id}>
-                <div className={`medicine-icon ${reminder.color}`}>✚</div>
-                <div className="medicine-info">
-                  <h3>{reminder.name}</h3>
-                  <p>{reminder.dose}</p>
-                  {reminder.instructions && <p className="medicine-extra">{reminder.instructions}</p>}
-                  {reminder.stockRemaining !== null && (
-                    <p className={`medicine-extra${reminder.stockRemaining <= reminder.lowStockThreshold ? ' low-stock-note' : ''}`}>
-                      {reminder.stockRemaining} {reminder.stockUnit} left
-                    </p>
-                  )}
-                </div>
-                <div className="medicine-time">
-                  <strong>{reminder.time}</strong>
-                  <span>{reminder.period}</span>
-                  <span className="repeat-note">{reminder.repeatDaily ? 'Repeats daily' : 'Daily repeat off'}</span>
-                </div>
-                <div className={`status-pill ${reminder.status}`}>
-                  {reminder.status === 'taken' ? 'Taken' : reminder.status === 'due' ? 'Due now' : 'Upcoming'}
-                </div>
-                {reminder.status !== 'taken' ? (
-                  <div className="row-actions">
-                    <button className="snooze" onClick={() => updateStatus(reminder.id, 'upcoming')}>
-                      Snooze
-                    </button>
-                    <button className="take-button" onClick={() => updateStatus(reminder.id, 'taken')}>
-                      Mark taken
-                    </button>
-                  </div>
-                ) : (
-                  <button className="undo-button" onClick={() => updateStatus(reminder.id, 'upcoming')}>
-                    Undo
-                  </button>
-                )}
-                <button className="delete-button" aria-label={`Remove ${reminder.name}`} onClick={() => setPendingRemoval(reminder)}>×</button>
-              </article>
-            ))}
-          </div>
-
-          <p className="safety-note">
-            <span>i</span> Reminders are for personal tracking only. Always follow the instructions from your
-            healthcare provider.
-          </p>
+            <p className="safety-note">
+              <span>i</span> Reminders are for personal tracking only. Always follow the instructions from your
+              healthcare provider.
+            </p>
           </>}
         </section>
       </main>
