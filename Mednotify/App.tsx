@@ -842,7 +842,6 @@ export default function App() {
               name={displayName}
               greeting={greeting}
               todayLabel={todayLabel}
-              greeting={greeting}
               reminders={reminders}
               takenCount={takenCount}
               progress={progress}
@@ -1877,7 +1876,7 @@ const styles = StyleSheet.create({
   tabBar: { minHeight: 66, flexDirection: 'row', alignItems: 'center', marginHorizontal: 12, marginBottom: 4, paddingHorizontal: 5, borderWidth: 1, borderColor: '#e5ece8', borderRadius: 22, backgroundColor: '#fff', shadowColor: '#24483a', shadowOpacity: 0.08, shadowRadius: 14, shadowOffset: { width: 0, height: 4 }, elevation: 3 },
   tabButton: { flex: 1, minWidth: 0, minHeight: 54, alignItems: 'center', justifyContent: 'center', gap: 2, borderRadius: 16 },
   tabButtonActive: { backgroundColor: '#edf6f0' },
-  tabIconWrap: { minWidth: 32, height: 27, alignItems: 'center', justifyContent: 'center', borderRadius: 14 },
+  tabIconWrap: { width: 32, height: 32, alignItems: 'center', justifyContent: 'center', borderRadius: 16 },
   activeTabIconWrap: { backgroundColor: '#d8eddf' },
   tabIcon: { color: '#82908b', fontSize: 16 },
   tabLabel: { color: '#82908b', fontSize: 9, fontWeight: '600' },
